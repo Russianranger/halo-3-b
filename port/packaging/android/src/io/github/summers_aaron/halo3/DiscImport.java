@@ -8,7 +8,7 @@ import java.util.*;
 // Both SAF sources publish through the same staging directory. A completed staging
 // tree can finish publishing after process death, including between two renames.
 final class DiscImport {
-    static final String PERFORMANCE = "halo3_shaders_performance.pack", XENOS = "halo3_shaders_xenos.pack";
+    static final String PERFORMANCE = "halo3_shaders_performance.pack";
     private static final String STAGE = ".halo3-import", PUBLISH = ".publish";
     private static final List<String> DLC = Arrays.asList("armory", "bunkerworld", "warehouse",
             "ghosttown", "lockout", "sidewinder", "chillout", "descent", "sandbox", "spacecamp",
@@ -123,12 +123,12 @@ final class DiscImport {
     }
 
     static boolean validPack(File file) {
-        // Common prefix of the source and Xenos pack headers, including the full little-endian file length.
+        // Performance (v2) shader pack header prefix, including full little-endian file length.
         try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
             if (in.readInt() != 0x48335350) return false;
-            in.readInt();
+            int version = Integer.reverseBytes(in.readInt());
             int header = Integer.reverseBytes(in.readInt());
-            return header >= 16 && header <= file.length() &&
+            return version == 2 && header >= 16 && header <= file.length() &&
                     Integer.toUnsignedLong(Integer.reverseBytes(in.readInt())) == file.length();
         } catch (IOException e) { return false; }
     }

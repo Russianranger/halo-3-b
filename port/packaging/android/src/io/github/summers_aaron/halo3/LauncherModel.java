@@ -295,7 +295,7 @@ final class LauncherModel {
     }
 
     static String displayName(String text) {
-        return text.replace(DiscImport.PERFORMANCE, "Performance shaders").replace(DiscImport.XENOS, "Original shaders");
+        return text.replace(DiscImport.PERFORMANCE, "Performance shaders");
     }
     static String error(Exception e) {
         String detail = e.getLocalizedMessage();
@@ -365,8 +365,8 @@ final class LauncherModel {
             name = cursor.getString(0);
             size = cursor.isNull(1) ? -1 : cursor.getLong(1);
         }
-        if (!DiscImport.PERFORMANCE.equals(name) && !DiscImport.XENOS.equals(name))
-            throw new IOException("Choose a Performance or Original shader pack.");
+        if (!DiscImport.PERFORMANCE.equals(name))
+            throw new IOException("Choose a Performance shader pack (halo3_shaders_performance.pack).");
         File tmp = new File(root, ".shader-import.tmp");
         try {
             try (InputStream in = resolver.openInputStream(uri); OutputStream out = new FileOutputStream(tmp)) {

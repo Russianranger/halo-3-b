@@ -95,18 +95,6 @@ elif (( release )) || [[ -n ${HALO3_ANDROID_PERFORMANCE_PACK:-} ]]; then
 else
   echo "Building without a bundled shader pack. Setup can import or download one."
 fi
-# An Original companion enables the in-game switch on an existing Performance installation.
-original=${HALO3_ANDROID_ORIGINAL_PACK-"$build/halo3_shaders_xenos.pack"}
-if [[ -n $original && -s $original ]]; then
-  read -r magic format header_size file_size < <(od -An --endian=little -tu4 -N16 "$original")
-  if [[ $magic != $((0x50533348)) || $format != 3 || $file_size != "$(wc -c < "$original")" ]]; then
-    echo "Invalid Original shader pack: $original" >&2; exit 1
-  fi
-  cp "$original" "$stage/assets/halo3_shaders_xenos.pack"
-  (cd "$stage/assets" && sha256sum halo3_shaders_xenos.pack > original.sha256)
-elif [[ -n ${HALO3_ANDROID_ORIGINAL_PACK:-} ]]; then
-  echo "Requested Original shader pack is missing: $original" >&2; exit 1
-fi
 printf '%s\n' "${HALO3_UPDATE_URL:-https://api.github.com/repos/summers-aaron/halo-3/releases?per_page=20}" > "$stage/assets/update-url.txt"
 hd_icons_dir=${HALO3_HD_MAP_ICONS_DIR-"$root/play/userdata/hd_map_icons"}
 if [[ -n $hd_icons_dir && -d $hd_icons_dir ]]; then

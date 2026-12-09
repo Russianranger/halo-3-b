@@ -735,6 +735,8 @@ void op_pipeline_replace(s_gpu_backend *gpu, s_gpu_pipeline *pipeline, gpu_pipel
 void op_graphics_state_static_key(const s_gpu_backend *gpu, const s_gpu_graphics_state *state, s_gpu_graphics_state *out)
 {
     *out = *state;
+    if (!vk(gpu)->extended_dynamic_state)
+        return;
     const size_t first = offsetof(s_gpu_graphics_state, cull_mode), end = offsetof(s_gpu_graphics_state, sample_count);
     memset((uint8_t *)out + first, 0, end - first);
     memset(out->blend_constants, 0, sizeof(out->blend_constants));
@@ -1268,6 +1270,7 @@ extern "C" gpu_result vulkan_gpu_backend_create(const s_gpu_backend_create_info 
     }
     caps.pwl_float16 = self->vk->pwl_float16;
     caps.vertex_snorm10_unpack = !device.vertex_a2b10g10r10_snorm;
+    caps.extended_dynamic_state = device.extended_dynamic_state;
     caps.depth_stencil_format = gpu_format_from_vulkan(device.depth_format);
     caps.pipeline_cache_loaded = self->vk->pipeline_cache_loaded;
     caps.validation = device.validation;

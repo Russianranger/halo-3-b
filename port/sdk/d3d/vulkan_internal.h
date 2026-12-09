@@ -436,6 +436,11 @@ struct s_vulkan_backend {
     mutable uint64_t last_untracked_clear;
     mutable bool untracked_commands;  /* the raw frame command buffer was handed to another recorder */
     uint32_t synchronization2;
+    uint32_t dynamic_rendering;       /* 1 when vkCmdBeginRendering/KHR is used; 0 uses VkRenderPass/VkFramebuffer cache */
+    uint32_t extended_dynamic_state;  /* 1 when EDS1+EDS2 dynamic raster/depth/stencil/vertex-stride commands are on */
+    uint32_t store_op_none;           /* 1 when VK_ATTACHMENT_STORE_OP_NONE is valid (1.3 or VK_EXT_load_store_op_none) */
+    uint32_t shader_demote;           /* 1 when shaderDemoteToHelperInvocation is enabled */
+    uint32_t force_vulkan_1_1;        /* HALO3_VULKAN_FORCE_1_1=1 test mode: simulate bare Vulkan 1.1 */
     uint32_t occlusion_active;        /* record index + 1 of the open occlusion query (this frame), 0 none */
     uint32_t occlusion_running;       /* its slot + 1 while a vkCmdBeginQuery is open in the rendering */
     uint32_t view_epoch;              /* vulkan_backend_view_epoch */

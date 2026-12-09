@@ -78,14 +78,250 @@ struct s_memexport_batch {
     }
 };
 
+struct s_render_pass_key {
+    uint32_t color_count;
+    VkFormat color_formats[VULKAN_MAX_COLOR_ATTACHMENTS];
+    VkAttachmentLoadOp color_load_ops[VULKAN_MAX_COLOR_ATTACHMENTS];
+    VkAttachmentStoreOp color_store_ops[VULKAN_MAX_COLOR_ATTACHMENTS];
+    VkImageLayout color_layouts[VULKAN_MAX_COLOR_ATTACHMENTS];
+    VkFormat depth_format;
+    VkAttachmentLoadOp depth_load_op;
+    VkAttachmentStoreOp depth_store_op;
+    VkAttachmentLoadOp stencil_load_op;
+    VkAttachmentStoreOp stencil_store_op;
+    VkImageLayout depth_layout;
+    uint32_t has_stencil;
+};
+
+struct s_render_pass_cache_entry {
+    s_render_pass_key key;
+    VkRenderPass pass;
+};
+
+struct s_framebuffer_key {
+    VkRenderPass compatible_pass;
+    uint32_t view_count;
+    VkImageView views[VULKAN_MAX_COLOR_ATTACHMENTS + 1];
+    uint32_t width;
+    uint32_t height;
+};
+
+struct s_framebuffer_cache_entry {
+    s_framebuffer_key key;
+    VkFramebuffer framebuffer;
+};
+
 // Private recording state, allocated with each backend.
 struct s_vulkan_backend_storage {
     s_vulkan_backend backend;
     s_memexport_batch memexport;
     s_port_gpu_monitor *source_layouts;
     s_port_gpu_monitor *pipeline_cache_lock;
+    s_port_gpu_monitor *render_pass_lock;
+    s_render_pass_cache_entry *render_passes;
+    uint32_t render_pass_count;
+    uint32_t render_pass_capacity;
+    s_framebuffer_cache_entry *framebuffers;
+    uint32_t framebuffer_count;
+    uint32_t framebuffer_capacity;
 };
 static_assert(__is_standard_layout(s_vulkan_backend_storage), "backend storage must share its first member's address");
+
+static VkRenderPass render_pass_get_or_create(s_vulkan_backend *backend, const s_render_pass_key &key)
+{
+    auto *storage = reinterpret_cast<s_vulkan_backend_storage *>(backend);
+    if (storage->render_pass_lock) port_gpu_monitor_lock(storage->render_pass_lock);
+    for (uint32_t i = 0; i < storage->render_pass_count; ++i) {
+        if (memcmp(&storage->render_passes[i].key, &key, sizeof(key)) == 0) {
+            VkRenderPass found = storage->render_passes[i].pass;
+            if (storage->render_pass_lock) port_gpu_monitor_unlock(storage->render_pass_lock);
+            return found;
+        }
+    }
+    VkAttachmentDescription attachments[VULKAN_MAX_COLOR_ATTACHMENTS + 1] = {};
+    VkAttachmentReference color_refs[VULKAN_MAX_COLOR_ATTACHMENTS] = {};
+    uint32_t att_count = 0;
+    for (uint32_t i = 0; i < key.color_count; ++i) {
+        if (key.color_formats[i] == VK_FORMAT_UNDEFINED) {
+            color_refs[i].attachment = VK_ATTACHMENT_UNUSED;
+            color_refs[i].layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            continue;
+        }
+        const uint32_t idx = att_count++;
+        VkAttachmentDescription &d = attachments[idx];
+        d.format = key.color_formats[i];
+        d.samples = VK_SAMPLE_COUNT_1_BIT;
+        d.loadOp = key.color_load_ops[i];
+        d.storeOp = key.color_store_ops[i];
+        d.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        d.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        d.initialLayout = key.color_layouts[i];
+        d.finalLayout = key.color_layouts[i];
+        color_refs[i].attachment = idx;
+        color_refs[i].layout = key.color_layouts[i];
+    }
+    VkAttachmentReference depth_ref = {};
+    bool has_depth = key.depth_format != VK_FORMAT_UNDEFINED;
+    if (has_depth) {
+        const uint32_t idx = att_count++;
+        VkAttachmentDescription &d = attachments[idx];
+        d.format = key.depth_format;
+        d.samples = VK_SAMPLE_COUNT_1_BIT;
+        d.loadOp = key.depth_load_op;
+        d.storeOp = key.depth_store_op;
+        d.stencilLoadOp = key.has_stencil ? key.stencil_load_op : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        d.stencilStoreOp = key.has_stencil ? key.stencil_store_op : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        d.initialLayout = key.depth_layout;
+        d.finalLayout = key.depth_layout;
+        depth_ref.attachment = idx;
+        depth_ref.layout = key.depth_layout;
+    }
+    VkSubpassDescription subpass = {};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = key.color_count;
+    subpass.pColorAttachments = key.color_count ? color_refs : nullptr;
+    subpass.pDepthStencilAttachment = has_depth ? &depth_ref : nullptr;
+
+    VkRenderPassCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    ci.attachmentCount = att_count;
+    ci.pAttachments = att_count ? attachments : nullptr;
+    ci.subpassCount = 1;
+    ci.pSubpasses = &subpass;
+
+    VkRenderPass pass = VK_NULL_HANDLE;
+    if (backend->vk.vkCreateRenderPass(backend->device, &ci, nullptr, &pass) == VK_SUCCESS && pass != VK_NULL_HANDLE) {
+        if (storage->render_pass_count == storage->render_pass_capacity) {
+            uint32_t next_cap = storage->render_pass_capacity ? storage->render_pass_capacity * 2u : 64u;
+            auto *grown = (s_render_pass_cache_entry *)realloc(storage->render_passes,
+                                                               next_cap * sizeof(s_render_pass_cache_entry));
+            if (grown) {
+                storage->render_passes = grown;
+                storage->render_pass_capacity = next_cap;
+            }
+        }
+        if (storage->render_pass_count < storage->render_pass_capacity) {
+            storage->render_passes[storage->render_pass_count++] = {key, pass};
+        }
+    }
+    if (storage->render_pass_lock) port_gpu_monitor_unlock(storage->render_pass_lock);
+    return pass;
+}
+
+static VkRenderPass render_pass_compatible(s_vulkan_backend *backend, uint32_t color_count,
+                                           const VkFormat *color_formats, VkFormat depth_format)
+{
+    s_render_pass_key key = {};
+    key.color_count = color_count;
+    for (uint32_t i = 0; i < color_count; ++i) {
+        key.color_formats[i] = color_formats[i];
+        if (color_formats[i] != VK_FORMAT_UNDEFINED) {
+            key.color_load_ops[i] = VK_ATTACHMENT_LOAD_OP_LOAD;
+            key.color_store_ops[i] = VK_ATTACHMENT_STORE_OP_STORE;
+            key.color_layouts[i] = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        }
+    }
+    key.depth_format = depth_format;
+    if (depth_format != VK_FORMAT_UNDEFINED) {
+        key.depth_load_op = VK_ATTACHMENT_LOAD_OP_LOAD;
+        key.depth_store_op = VK_ATTACHMENT_STORE_OP_STORE;
+        key.stencil_load_op = VK_ATTACHMENT_LOAD_OP_LOAD;
+        key.stencil_store_op = VK_ATTACHMENT_STORE_OP_STORE;
+        key.depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        key.has_stencil = 1u;
+    }
+    return render_pass_get_or_create(backend, key);
+}
+
+static VkFramebuffer framebuffer_get_or_create(s_vulkan_backend *backend, VkRenderPass compatible_pass,
+                                               const VkImageView *views, uint32_t view_count,
+                                               uint32_t width, uint32_t height)
+{
+    s_framebuffer_key key = {};
+    key.compatible_pass = compatible_pass;
+    key.view_count = view_count;
+    for (uint32_t i = 0; i < view_count; ++i)
+        key.views[i] = views[i];
+    key.width = width;
+    key.height = height;
+    auto *storage = reinterpret_cast<s_vulkan_backend_storage *>(backend);
+    if (storage->render_pass_lock) port_gpu_monitor_lock(storage->render_pass_lock);
+    for (uint32_t i = 0; i < storage->framebuffer_count; ++i) {
+        if (memcmp(&storage->framebuffers[i].key, &key, sizeof(key)) == 0) {
+            VkFramebuffer found = storage->framebuffers[i].framebuffer;
+            if (storage->render_pass_lock) port_gpu_monitor_unlock(storage->render_pass_lock);
+            return found;
+        }
+    }
+    VkFramebufferCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    ci.renderPass = compatible_pass;
+    ci.attachmentCount = view_count;
+    ci.pAttachments = view_count ? views : nullptr;
+    ci.width = width;
+    ci.height = height;
+    ci.layers = 1;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    if (backend->vk.vkCreateFramebuffer(backend->device, &ci, nullptr, &fb) == VK_SUCCESS && fb != VK_NULL_HANDLE) {
+        if (storage->framebuffer_count == storage->framebuffer_capacity) {
+            uint32_t next_cap = storage->framebuffer_capacity ? storage->framebuffer_capacity * 2u : 128u;
+            auto *grown = (s_framebuffer_cache_entry *)realloc(storage->framebuffers,
+                                                               next_cap * sizeof(s_framebuffer_cache_entry));
+            if (grown) {
+                storage->framebuffers = grown;
+                storage->framebuffer_capacity = next_cap;
+            }
+        }
+        if (storage->framebuffer_count < storage->framebuffer_capacity) {
+            storage->framebuffers[storage->framebuffer_count++] = {key, fb};
+        }
+    }
+    if (storage->render_pass_lock) port_gpu_monitor_unlock(storage->render_pass_lock);
+    return fb;
+}
+
+static void framebuffer_evict_view(s_vulkan_backend *backend, VkImageView view)
+{
+    auto *storage = reinterpret_cast<s_vulkan_backend_storage *>(backend);
+    if (storage->framebuffer_count == 0)
+        return;
+    if (storage->render_pass_lock) port_gpu_monitor_lock(storage->render_pass_lock);
+    uint32_t out = 0;
+    for (uint32_t i = 0; i < storage->framebuffer_count; ++i) {
+        auto &entry = storage->framebuffers[i];
+        bool uses = false;
+        for (uint32_t v = 0; v < entry.key.view_count; ++v) {
+            if (entry.key.views[v] == view) {
+                uses = true;
+                break;
+            }
+        }
+        if (uses) {
+            backend->vk.vkDestroyFramebuffer(backend->device, entry.framebuffer, nullptr);
+        } else {
+            if (out != i)
+                storage->framebuffers[out] = entry;
+            ++out;
+        }
+    }
+    storage->framebuffer_count = out;
+    if (storage->render_pass_lock) port_gpu_monitor_unlock(storage->render_pass_lock);
+}
+
+static void render_pass_cache_destroy(s_vulkan_backend *backend)
+{
+    auto *storage = reinterpret_cast<s_vulkan_backend_storage *>(backend);
+    for (uint32_t i = 0; i < storage->framebuffer_count; ++i)
+        backend->vk.vkDestroyFramebuffer(backend->device, storage->framebuffers[i].framebuffer, nullptr);
+    free(storage->framebuffers);
+    storage->framebuffers = nullptr;
+    storage->framebuffer_count = storage->framebuffer_capacity = 0;
+    for (uint32_t i = 0; i < storage->render_pass_count; ++i)
+        backend->vk.vkDestroyRenderPass(backend->device, storage->render_passes[i].pass, nullptr);
+    free(storage->render_passes);
+    storage->render_passes = nullptr;
+    storage->render_pass_count = storage->render_pass_capacity = 0;
+}
 
 static void pipeline_cache_lock(s_vulkan_backend *backend)
 {
@@ -369,9 +605,34 @@ static bool load_device_functions(s_vulkan_backend *backend)
 #define LOAD_OPTIONAL(name) vk.name = (PFN_##name)vk.vkGetDeviceProcAddr(backend->device, #name);
     VULKAN_MINI_DEVICE_OPTIONAL_FUNCTIONS(LOAD_OPTIONAL)
 #undef LOAD_OPTIONAL
+    // Resolve Vulkan 1.1/1.2 KHR/EXT aliases onto the primary pointers when core 1.3 entry points are absent.
+    if (!vk.vkQueueSubmit2) vk.vkQueueSubmit2 = vk.vkQueueSubmit2KHR;
+    if (!vk.vkCmdPipelineBarrier2) vk.vkCmdPipelineBarrier2 = vk.vkCmdPipelineBarrier2KHR;
+    if (!vk.vkCmdBeginRendering) vk.vkCmdBeginRendering = vk.vkCmdBeginRenderingKHR;
+    if (!vk.vkCmdEndRendering) vk.vkCmdEndRendering = vk.vkCmdEndRenderingKHR;
+    if (!vk.vkCmdBindVertexBuffers2) vk.vkCmdBindVertexBuffers2 = vk.vkCmdBindVertexBuffers2EXT;
+    if (!vk.vkCmdSetCullMode) vk.vkCmdSetCullMode = vk.vkCmdSetCullModeEXT;
+    if (!vk.vkCmdSetFrontFace) vk.vkCmdSetFrontFace = vk.vkCmdSetFrontFaceEXT;
+    if (!vk.vkCmdSetDepthTestEnable) vk.vkCmdSetDepthTestEnable = vk.vkCmdSetDepthTestEnableEXT;
+    if (!vk.vkCmdSetDepthWriteEnable) vk.vkCmdSetDepthWriteEnable = vk.vkCmdSetDepthWriteEnableEXT;
+    if (!vk.vkCmdSetDepthCompareOp) vk.vkCmdSetDepthCompareOp = vk.vkCmdSetDepthCompareOpEXT;
+    if (!vk.vkCmdSetDepthBoundsTestEnable) vk.vkCmdSetDepthBoundsTestEnable = vk.vkCmdSetDepthBoundsTestEnableEXT;
+    if (!vk.vkCmdSetStencilTestEnable) vk.vkCmdSetStencilTestEnable = vk.vkCmdSetStencilTestEnableEXT;
+    if (!vk.vkCmdSetStencilOp) vk.vkCmdSetStencilOp = vk.vkCmdSetStencilOpEXT;
+    if (!vk.vkCmdSetDepthBiasEnable) vk.vkCmdSetDepthBiasEnable = vk.vkCmdSetDepthBiasEnableEXT;
+    if (!vk.vkGetBufferDeviceAddress) vk.vkGetBufferDeviceAddress = vk.vkGetBufferDeviceAddressKHR;
+    if (backend->dynamic_rendering && (!vk.vkCmdBeginRendering || !vk.vkCmdEndRendering))
+        backend->dynamic_rendering = 0;
+    if (backend->synchronization2 && (!vk.vkCmdPipelineBarrier2 || !vk.vkQueueSubmit2))
+        backend->synchronization2 = 0;
+    if (backend->extended_dynamic_state &&
+        (!vk.vkCmdBindVertexBuffers2 || !vk.vkCmdSetCullMode || !vk.vkCmdSetFrontFace ||
+         !vk.vkCmdSetDepthBiasEnable || !vk.vkCmdSetDepthTestEnable || !vk.vkCmdSetDepthWriteEnable ||
+         !vk.vkCmdSetDepthCompareOp || !vk.vkCmdSetStencilTestEnable || !vk.vkCmdSetStencilOp))
+        backend->extended_dynamic_state = 0;
     backend->commands.dispatch = {
         vk.vkCmdPushConstants,
-        vk.vkCmdBindVertexBuffers2,
+        backend->extended_dynamic_state ? vk.vkCmdBindVertexBuffers2 : nullptr,
         vk.vkCmdBindIndexBuffer,
         vk.vkCmdDrawIndexed,
         vk.vkCmdDraw,
@@ -385,6 +646,7 @@ static bool load_device_functions(s_vulkan_backend *backend)
         vk.vkCmdSetDepthWriteEnable,
         vk.vkCmdSetDepthCompareOp,
         vk.vkCmdSetStencilTestEnable,
+        vk.vkCmdBindVertexBuffers,
     };
     return complete;
 }
@@ -416,11 +678,14 @@ static VkResult create_instance(s_vulkan_backend *backend, const s_vulkan_backen
                                 bool want_validation)
 {
     s_vulkan_functions &vk = backend->vk;
+    int32_t force_1_1 = 0;
+    if (environment_integer("HALO3_VULKAN_FORCE_1_1", &force_1_1) && force_1_1 != 0)
+        backend->force_vulkan_1_1 = 1;
     uint32_t loader_version = VK_API_VERSION_1_0;
     if (vk.vkEnumerateInstanceVersion != 0)
         vk.vkEnumerateInstanceVersion(&loader_version);
-    if (loader_version < VK_API_VERSION_1_3) {
-        vulkan_log(backend, "vulkan: the loader supports Vulkan %u.%u; 1.3 is required",
+    if (loader_version < VK_API_VERSION_1_1) {
+        vulkan_log(backend, "vulkan: the loader supports Vulkan %u.%u; 1.1 is required",
                    VK_API_VERSION_MAJOR(loader_version), VK_API_VERSION_MINOR(loader_version));
         return VK_ERROR_INCOMPATIBLE_DRIVER;
     }
@@ -477,7 +742,9 @@ static VkResult create_instance(s_vulkan_backend *backend, const s_vulkan_backen
     application.applicationVersion = 1;
     application.pEngineName = "halo3-port";
     application.engineVersion = 1;
-    application.apiVersion = VK_API_VERSION_1_3;
+    application.apiVersion = backend->force_vulkan_1_1
+                                 ? VK_API_VERSION_1_1
+                                 : (loader_version < VK_API_VERSION_1_3 ? loader_version : VK_API_VERSION_1_3);
 
     // Validation messages from instance creation itself go through the same callback.
     VkDebugUtilsMessengerCreateInfoEXT messenger = {};
@@ -512,27 +779,55 @@ static VkResult create_instance(s_vulkan_backend *backend, const s_vulkan_backen
 
 // ---- physical device ----
 
-// Whether a device can run the backend: Vulkan 1.3, scalar block layout (the shaders' D3D buffer packing), dynamic
-// rendering, and a queue family with graphics and compute. *out_reason says why not.
+// Whether a device can run the backend: Vulkan 1.1+, scalar block layout (the shaders' D3D buffer packing),
+// and a queue family with graphics and compute. *out_reason says why not.
 static bool device_is_suitable(s_vulkan_backend *backend, VkPhysicalDevice device,
                                const VkPhysicalDeviceProperties &properties, uint32_t abi, uint32_t *out_family,
                                const char **out_reason)
 {
     s_vulkan_functions &vk = backend->vk;
-    if (properties.apiVersion < VK_API_VERSION_1_3) {
-        *out_reason = "Vulkan 1.3 not supported";
+    if (properties.apiVersion < VK_API_VERSION_1_1) {
+        *out_reason = "Vulkan 1.1 not supported";
         return false;
     }
+    const uint32_t effective_api =
+        backend->force_vulkan_1_1
+            ? VK_API_VERSION_1_1
+            : (properties.apiVersion < VK_API_VERSION_1_3 ? properties.apiVersion : VK_API_VERSION_1_3);
+    uint32_t ext_count = 0;
+    vk.vkEnumerateDeviceExtensionProperties(device, nullptr, &ext_count, nullptr);
+    auto *extensions = (VkExtensionProperties *)calloc(ext_count + 1, sizeof(VkExtensionProperties));
+    if (!extensions) { *out_reason = "out of memory"; return false; }
+    const bool ext_ok = vk.vkEnumerateDeviceExtensionProperties(device, nullptr, &ext_count, extensions) == VK_SUCCESS;
+    const bool has_scalar = ext_ok && has_extension(extensions, ext_count, VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME);
+    const bool has_dyn_render =
+        !backend->force_vulkan_1_1 && ext_ok && has_extension(extensions, ext_count, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+    const bool has_sync2 =
+        !backend->force_vulkan_1_1 && ext_ok && has_extension(extensions, ext_count, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+    const bool has_demote =
+        !backend->force_vulkan_1_1 && ext_ok &&
+        has_extension(extensions, ext_count, VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME);
+    const bool has_eds1 =
+        !backend->force_vulkan_1_1 && ext_ok && has_extension(extensions, ext_count, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+    const bool has_eds2 =
+        !backend->force_vulkan_1_1 && ext_ok && has_extension(extensions, ext_count, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
+    const bool has_bda =
+        !backend->force_vulkan_1_1 && ext_ok && has_extension(extensions, ext_count, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+    const bool has_swapchain = ext_ok && has_extension(extensions, ext_count, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    free(extensions);
+
     s_device_features features;
-    chain_features(&features);
+    chain_features_for_version(&features, effective_api, has_scalar, has_dyn_render, has_sync2, has_demote,
+                               has_eds1, has_eds2, has_bda);
     vk.vkGetPhysicalDeviceFeatures2(device, &features.features);
+    normalize_features(&features, effective_api);
     VkPhysicalDeviceDescriptorIndexingProperties indexing = {};
-    if (abi == XE_ABI_VERSION_BINDLESS) {
+    if (abi == XE_ABI_VERSION_BINDLESS && effective_api >= VK_API_VERSION_1_2) {
         indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES;
         VkPhysicalDeviceProperties2 props = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &indexing};
         vk.vkGetPhysicalDeviceProperties2(device, &props);
     }
-    if (const char *missing = vulkan_profile::requirement(features, properties.limits, indexing, abi)) {
+    if (const char *missing = vulkan_profile::requirement(features, properties.limits, indexing, abi, effective_api)) {
         *out_reason = missing;
         return false;
     }
@@ -540,15 +835,9 @@ static bool device_is_suitable(s_vulkan_backend *backend, VkPhysicalDevice devic
         *out_reason = missing;
         return false;
     }
-    if (backend->window_system == k_vulkan_window_system_android) {
-        uint32_t count = 0;
-        vk.vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr);
-        auto *extensions = (VkExtensionProperties *)calloc(count + 1, sizeof(VkExtensionProperties));
-        if (!extensions) { *out_reason = "out of memory"; return false; }
-        bool present = vk.vkEnumerateDeviceExtensionProperties(device, nullptr, &count, extensions) == VK_SUCCESS &&
-                       has_extension(extensions, count, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-        free(extensions);
-        if (!present) { *out_reason = "screen presentation (VK_KHR_swapchain)"; return false; }
+    if (backend->window_system == k_vulkan_window_system_android && !has_swapchain) {
+        *out_reason = "screen presentation (VK_KHR_swapchain)";
+        return false;
     }
     uint32_t family_count = 0;
     vk.vkGetPhysicalDeviceQueueFamilyProperties(device, &family_count, 0);
@@ -638,14 +927,31 @@ static VkResult select_physical_device(s_vulkan_backend *backend, int32_t forced
         vulkan_log(backend, "vulkan: no suitable device");
         return VK_ERROR_INCOMPATIBLE_DRIVER;
     }
+    VkPhysicalDeviceProperties base_props = {};
+    vk.vkGetPhysicalDeviceProperties(backend->physical_device, &base_props);
+    const uint32_t chosen_api =
+        backend->force_vulkan_1_1
+            ? VK_API_VERSION_1_1
+            : (base_props.apiVersion < VK_API_VERSION_1_3 ? base_props.apiVersion : VK_API_VERSION_1_3);
+    bool query_driver = chosen_api >= VK_API_VERSION_1_2;
+    if (!query_driver) {
+        uint32_t ext_count = 0;
+        vk.vkEnumerateDeviceExtensionProperties(backend->physical_device, nullptr, &ext_count, nullptr);
+        auto *exts = (VkExtensionProperties *)calloc(ext_count + 1, sizeof(VkExtensionProperties));
+        if (exts) {
+            if (vk.vkEnumerateDeviceExtensionProperties(backend->physical_device, nullptr, &ext_count, exts) == VK_SUCCESS)
+                query_driver = has_extension(exts, ext_count, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME);
+            free(exts);
+        }
+    }
     VkPhysicalDeviceDriverProperties driver = {};
     driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
     VkPhysicalDeviceProperties2 properties = {};
     properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-    properties.pNext = &driver;
+    properties.pNext = query_driver ? &driver : nullptr;
     vk.vkGetPhysicalDeviceProperties2(backend->physical_device, &properties);
     backend->properties = properties.properties;
-    backend->driver_id = driver.driverID;
+    backend->driver_id = query_driver ? driver.driverID : (VkDriverId)0;
     vk.vkGetPhysicalDeviceMemoryProperties(backend->physical_device, &backend->memory_properties);
     return VK_SUCCESS;
 }
@@ -681,13 +987,16 @@ static const size_t k_optional_core_features[] = {
 
 static bool supports_xenos_abi6(s_vulkan_backend *backend, const s_device_features &features)
 {
+    if (backend->force_vulkan_1_1 || backend->properties.apiVersion < VK_API_VERSION_1_3)
+        return false;
     VkPhysicalDeviceDescriptorIndexingProperties indexing = {};
     indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES;
     VkPhysicalDeviceProperties2 query = {};
     query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
     query.pNext = &indexing;
     backend->vk.vkGetPhysicalDeviceProperties2(backend->physical_device, &query);
-    return !vulkan_profile::requirement(features, query.properties.limits, indexing, XE_ABI_VERSION_BINDLESS);
+    return !vulkan_profile::requirement(features, query.properties.limits, indexing, XE_ABI_VERSION_BINDLESS,
+                                        backend->properties.apiVersion);
 }
 
 extern "C" uint32_t vulkan_backend_supports_xenos_abi6(const s_vulkan_backend *backend)
@@ -727,10 +1036,64 @@ static void create_source_layouts(s_vulkan_backend *backend)
 static VkResult create_device(s_vulkan_backend *backend)
 {
     s_vulkan_functions &vk = backend->vk;
+    const uint32_t effective_api =
+        backend->force_vulkan_1_1
+            ? VK_API_VERSION_1_1
+            : (backend->properties.apiVersion < VK_API_VERSION_1_3 ? backend->properties.apiVersion : VK_API_VERSION_1_3);
+    uint32_t avail_count = 0;
+    vk.vkEnumerateDeviceExtensionProperties(backend->physical_device, 0, &avail_count, 0);
+    VkExtensionProperties *available = (VkExtensionProperties *)calloc(avail_count + 1, sizeof(VkExtensionProperties));
+    if (available == 0)
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    vk.vkEnumerateDeviceExtensionProperties(backend->physical_device, 0, &avail_count, available);
+
+    const bool has_scalar_ext = has_extension(available, avail_count, VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME);
+    const bool has_dyn_render_ext =
+        !backend->force_vulkan_1_1 && has_extension(available, avail_count, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+    const bool has_sync2_ext =
+        !backend->force_vulkan_1_1 && has_extension(available, avail_count, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+    const bool has_demote_ext =
+        !backend->force_vulkan_1_1 &&
+        has_extension(available, avail_count, VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME);
+    const bool has_eds1_ext =
+        !backend->force_vulkan_1_1 && has_extension(available, avail_count, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+    const bool has_eds2_ext =
+        !backend->force_vulkan_1_1 && has_extension(available, avail_count, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
+    const bool has_bda_ext =
+        !backend->force_vulkan_1_1 && has_extension(available, avail_count, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+    const bool has_mirror_ext =
+        !backend->force_vulkan_1_1 && has_extension(available, avail_count, VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME);
+
     s_device_features supported, enabled;
-    chain_features(&supported);
+    chain_features_for_version(&supported, effective_api, has_scalar_ext, has_dyn_render_ext, has_sync2_ext,
+                               has_demote_ext, has_eds1_ext, has_eds2_ext, has_bda_ext);
     vk.vkGetPhysicalDeviceFeatures2(backend->physical_device, &supported.features);
-    chain_features(&enabled);
+    normalize_features(&supported, effective_api);
+
+    const bool use_dyn_render =
+        effective_api >= VK_API_VERSION_1_3 ? (supported.vulkan13.dynamicRendering != 0)
+                                            : (has_dyn_render_ext && supported.dynamic_rendering.dynamicRendering != 0);
+    const bool use_sync2 =
+        effective_api >= VK_API_VERSION_1_3 ? (supported.vulkan13.synchronization2 != 0)
+                                            : (has_sync2_ext && supported.sync2.synchronization2 != 0);
+    const bool use_demote =
+        effective_api >= VK_API_VERSION_1_3 ? (supported.vulkan13.shaderDemoteToHelperInvocation != 0)
+                                            : (has_demote_ext && supported.demote.shaderDemoteToHelperInvocation != 0);
+    const bool use_eds =
+        effective_api >= VK_API_VERSION_1_3
+            ? true
+            : (has_eds1_ext && has_eds2_ext && supported.eds1.extendedDynamicState != 0 &&
+               supported.eds2.extendedDynamicState2 != 0);
+    const bool use_bda_ext = effective_api < VK_API_VERSION_1_2 && has_bda_ext && supported.bda.bufferDeviceAddress != 0;
+
+    void **pnext_tail = chain_features_for_version(&enabled, effective_api,
+                                                   effective_api < VK_API_VERSION_1_2 && has_scalar_ext,
+                                                   effective_api < VK_API_VERSION_1_3 && use_dyn_render,
+                                                   effective_api < VK_API_VERSION_1_3 && use_sync2,
+                                                   effective_api < VK_API_VERSION_1_3 && use_demote,
+                                                   effective_api < VK_API_VERSION_1_3 && use_eds,
+                                                   effective_api < VK_API_VERSION_1_3 && use_eds,
+                                                   use_bda_ext && backend->xenos_requested);
     for (size_t i = 0; i < sizeof(k_optional_core_features) / sizeof(k_optional_core_features[0]); i++) {
         size_t offset = k_optional_core_features[i];
         *(VkBool32 *)((uint8_t *)&enabled.features.features + offset) =
@@ -749,21 +1112,35 @@ static VkResult create_device(s_vulkan_backend *backend)
     int32_t no_clip = 0;
     if (environment_integer("HALO3_VULKAN_NO_CLIP_DISTANCE", &no_clip) && no_clip)
         enabled.features.features.shaderClipDistance = VK_FALSE;
-    enabled.vulkan11.shaderDrawParameters = supported.vulkan11.shaderDrawParameters;
-    enabled.vulkan12.scalarBlockLayout = VK_TRUE;
-    enabled.vulkan12.uniformBufferStandardLayout = supported.vulkan12.uniformBufferStandardLayout;
-    enabled.vulkan12.samplerMirrorClampToEdge = supported.vulkan12.samplerMirrorClampToEdge;
-    enabled.vulkan12.shaderFloat16 = supported.vulkan12.shaderFloat16;
-    enabled.vulkan13.dynamicRendering = VK_TRUE;
-    enabled.vulkan13.synchronization2 = supported.vulkan13.synchronization2;
-    enabled.vulkan13.maintenance4 = supported.vulkan13.maintenance4;
-    enabled.vulkan13.shaderDemoteToHelperInvocation = supported.vulkan13.shaderDemoteToHelperInvocation;
-    enabled.vulkan13.shaderTerminateInvocation = supported.vulkan13.shaderTerminateInvocation;
-    enabled.vulkan13.robustImageAccess = supported.vulkan13.robustImageAccess;
+    if (effective_api >= VK_API_VERSION_1_2) {
+        enabled.vulkan11.shaderDrawParameters = supported.vulkan11.shaderDrawParameters;
+        enabled.vulkan12.scalarBlockLayout = VK_TRUE;
+        enabled.vulkan12.uniformBufferStandardLayout = supported.vulkan12.uniformBufferStandardLayout;
+        enabled.vulkan12.samplerMirrorClampToEdge = supported.vulkan12.samplerMirrorClampToEdge;
+        enabled.vulkan12.shaderFloat16 = supported.vulkan12.shaderFloat16;
+    } else {
+        enabled.scalar_block_layout.scalarBlockLayout = VK_TRUE;
+    }
+    if (effective_api >= VK_API_VERSION_1_3) {
+        enabled.vulkan13.dynamicRendering = use_dyn_render ? VK_TRUE : VK_FALSE;
+        enabled.vulkan13.synchronization2 = use_sync2 ? VK_TRUE : VK_FALSE;
+        enabled.vulkan13.maintenance4 = supported.vulkan13.maintenance4;
+        enabled.vulkan13.shaderDemoteToHelperInvocation = use_demote ? VK_TRUE : VK_FALSE;
+        enabled.vulkan13.shaderTerminateInvocation = supported.vulkan13.shaderTerminateInvocation;
+        enabled.vulkan13.robustImageAccess = supported.vulkan13.robustImageAccess;
+    } else {
+        if (use_dyn_render) enabled.dynamic_rendering.dynamicRendering = VK_TRUE;
+        if (use_sync2) enabled.sync2.synchronization2 = VK_TRUE;
+        if (use_demote) enabled.demote.shaderDemoteToHelperInvocation = VK_TRUE;
+        if (use_eds) {
+            enabled.eds1.extendedDynamicState = VK_TRUE;
+            enabled.eds2.extendedDynamicState2 = VK_TRUE;
+        }
+    }
     // HALO3_VULKAN_CHECKPOINTS also logs the buffers' device addresses, to place a GPU page fault (Xid 31)
     int32_t checkpoint_request = 0;
     if (environment_integer("HALO3_VULKAN_CHECKPOINTS", &checkpoint_request) && checkpoint_request != 0 &&
-        supported.vulkan12.bufferDeviceAddress) {
+        effective_api >= VK_API_VERSION_1_2 && supported.vulkan12.bufferDeviceAddress) {
         enabled.vulkan12.bufferDeviceAddress = VK_TRUE;
         backend->buffer_addresses = 1;
     }
@@ -774,7 +1151,8 @@ static VkResult create_device(s_vulkan_backend *backend)
         backend->driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY || backend->properties.vendorID == 0x1010u;
     const bool is_qualcomm =
         backend->driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY || backend->properties.vendorID == 0x5143u;
-    backend->no_mixed_demote_kill = is_powervr;
+    backend->shader_demote = use_demote ? 1u : 0u;
+    backend->no_mixed_demote_kill = is_powervr || !use_demote;
     // Launch-day PowerVR DXT drivers (Vulkan 1.3.288 / 0x0065a190; fixed in Vulkan 1.4.303 / 0x0067ab5a)
     // race inside VkPipelineCache when multiple threads build pipelines concurrently, corrupting entries
     // or crashing CopyShaderState inside vkGetPipelineCacheData.
@@ -792,7 +1170,7 @@ static VkResult create_device(s_vulkan_backend *backend)
         !is_powervr && enabled.features.features.shaderClipDistance && supported.features.features.tessellationShader;
     // translated Xenos shaders: vertex streams and memexport by buffer device address, rectangle lists through
     // a geometry shader (shader pack version 3, xenos_spirv_abi.h)
-    if (backend->xenos_requested) {
+    if (backend->xenos_requested && effective_api >= VK_API_VERSION_1_3) {
         enabled.vulkan12.bufferDeviceAddress = supported.vulkan12.bufferDeviceAddress;
         if (backend->driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && supported.features.features.shaderInt64) {
             enabled.features.features.shaderInt64 = VK_TRUE;
@@ -819,7 +1197,8 @@ static VkResult create_device(s_vulkan_backend *backend)
     int32_t source_tables = 1;
 #endif
     environment_integer("HALO3_VULKAN_SOURCE_TABLES", &source_tables);
-    if (source_tables && supported.features.features.shaderUniformBufferArrayDynamicIndexing &&
+    if (source_tables && effective_api >= VK_API_VERSION_1_2 &&
+        supported.features.features.shaderUniformBufferArrayDynamicIndexing &&
         supported.features.features.shaderSampledImageArrayDynamicIndexing &&
         supported.vulkan12.descriptorBindingUniformBufferUpdateAfterBind &&
         supported.vulkan12.descriptorBindingSampledImageUpdateAfterBind && supported.vulkan12.descriptorBindingPartiallyBound) {
@@ -866,52 +1245,63 @@ static VkResult create_device(s_vulkan_backend *backend)
             }
         }
     }
-    backend->device_address = enabled.vulkan12.bufferDeviceAddress != 0;
+    backend->device_address = effective_api >= VK_API_VERSION_1_2 ? (enabled.vulkan12.bufferDeviceAddress != 0) : 0u;
     backend->tessellation = enabled.features.features.tessellationShader != 0;
     backend->geometry = enabled.features.features.geometryShader != 0;
     backend->clip_distance = enabled.features.features.shaderClipDistance != 0;
     backend->full_draw_index = enabled.features.features.fullDrawIndexUint32 != 0;
-    backend->synchronization2 = enabled.vulkan13.synchronization2 != 0;
+    backend->dynamic_rendering = use_dyn_render ? 1u : 0u;
+    backend->extended_dynamic_state = use_eds ? 1u : 0u;
+    backend->synchronization2 = use_sync2 ? 1u : 0u;
     backend->sampler_anisotropy = enabled.features.features.samplerAnisotropy != 0;
-    backend->sampler_mirror_clamp_to_edge = enabled.vulkan12.samplerMirrorClampToEdge != 0;
+    backend->sampler_mirror_clamp_to_edge =
+        effective_api >= VK_API_VERSION_1_2 ? (enabled.vulkan12.samplerMirrorClampToEdge != 0) : (has_mirror_ext ? 1u : 0u);
     backend->storage_write_without_format = enabled.features.features.shaderStorageImageWriteWithoutFormat != 0;
     backend->occlusion_precise = enabled.features.features.occlusionQueryPrecise != 0;
 
-    const char *extensions[12];
+    const char *extensions[24];
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT pipeline_library = {};
     pipeline_library.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT dynamic_state3 = {};
     dynamic_state3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
-    void **pnext_tail = &enabled.vulkan13.pNext;
     uint32_t extension_count = 0;
     int32_t checkpoint_setting = 0;
     const bool want_checkpoints =
         environment_integer("HALO3_VULKAN_CHECKPOINTS", &checkpoint_setting) && checkpoint_setting != 0;
     {
-        uint32_t count = 0;
-        vk.vkEnumerateDeviceExtensionProperties(backend->physical_device, 0, &count, 0);
-        VkExtensionProperties *available = (VkExtensionProperties *)calloc(count + 1, sizeof(VkExtensionProperties));
-        if (available == 0)
-            return VK_ERROR_OUT_OF_HOST_MEMORY;
-        vk.vkEnumerateDeviceExtensionProperties(backend->physical_device, 0, &count, available);
-        if (backend->window_system != k_vulkan_window_system_none) {
-            if (has_extension(available, count, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
-                extensions[extension_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
-            else
-                vulkan_log(backend, "vulkan: the device has no %s: no presentation", VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+        if (effective_api < VK_API_VERSION_1_2) {
+            if (has_scalar_ext) extensions[extension_count++] = VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME;
+            if (has_mirror_ext) extensions[extension_count++] = VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME;
         }
-        backend->presentation = extension_count != 0;
-        if (has_extension(available, count, "VK_EXT_load_store_op_none")) {
+        if (effective_api < VK_API_VERSION_1_3) {
+            if (use_dyn_render) extensions[extension_count++] = VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME;
+            if (use_sync2) extensions[extension_count++] = VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME;
+            if (use_demote) extensions[extension_count++] = VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME;
+            if (use_eds) {
+                extensions[extension_count++] = VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME;
+                extensions[extension_count++] = VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME;
+            }
+        }
+        if (backend->window_system != k_vulkan_window_system_none) {
+            if (has_extension(available, avail_count, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+                extensions[extension_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+                backend->presentation = 1;
+            } else {
+                vulkan_log(backend, "vulkan: the device has no %s: no presentation", VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+            }
+        }
+        if (!backend->force_vulkan_1_1 && has_extension(available, avail_count, "VK_EXT_load_store_op_none")) {
             extensions[extension_count++] = "VK_EXT_load_store_op_none";
             backend->load_op_none = true;
         }
+        backend->store_op_none = (effective_api >= VK_API_VERSION_1_3 || backend->load_op_none) ? 1u : 0u;
         if (vk.vkGetPhysicalDeviceMemoryProperties2 != 0 &&
-            has_extension(available, count, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
+            has_extension(available, avail_count, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
             extensions[extension_count++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
             backend->memory_budget = true;
         }
         if (want_checkpoints) {
-            if (has_extension(available, count, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME)) {
+            if (has_extension(available, avail_count, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME)) {
                 extensions[extension_count++] = VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME;
                 backend->checkpoints = 1;
             } else {
@@ -923,9 +1313,9 @@ static VkResult create_device(s_vulkan_backend *backend)
         // parts; vulkan_pipeline_library_*), unless HALO3_PIPELINE_LIBRARY=0
         int32_t library_setting = 1;
         environment_integer("HALO3_PIPELINE_LIBRARY", &library_setting);
-        if (library_setting != 0 &&
-            has_extension(available, count, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) &&
-            has_extension(available, count, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) {
+        if (library_setting != 0 && backend->dynamic_rendering && backend->extended_dynamic_state &&
+            has_extension(available, avail_count, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) &&
+            has_extension(available, avail_count, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) {
             VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT supported_library = {};
             supported_library.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
             VkPhysicalDeviceFeatures2 query = {};
@@ -957,8 +1347,8 @@ static VkResult create_device(s_vulkan_backend *backend)
         int32_t dyn_blend_setting = (is_qualcomm || is_powervr) ? 0 : 1;
 #endif
         environment_integer("HALO3_VULKAN_DYNAMIC_BLEND", &dyn_blend_setting);
-        if (dyn_blend_setting != 0 && backend->independent_blend &&
-            has_extension(available, count, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME)) {
+        if (dyn_blend_setting != 0 && backend->extended_dynamic_state && backend->independent_blend &&
+            has_extension(available, avail_count, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME)) {
             VkPhysicalDeviceExtendedDynamicState3FeaturesEXT supported_eds3 = {};
             supported_eds3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
             VkPhysicalDeviceFeatures2 query = {};
@@ -985,6 +1375,10 @@ static VkResult create_device(s_vulkan_backend *backend)
             !no_snorm10 && (snorm10_props.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) != 0;
         if (!backend->vertex_a2b10g10r10_snorm)
             vulkan_log(backend, "vulkan: unpacking 10-bit SNORM vertex attributes to R8G8B8A8_SNORM");
+        if (!backend->dynamic_rendering) {
+            auto *storage = reinterpret_cast<s_vulkan_backend_storage *>(backend);
+            storage->render_pass_lock = port_gpu_monitor_create();
+        }
         free(available);
     }
 
@@ -1300,8 +1694,12 @@ static void cmd_memory_barrier(s_vulkan_backend *backend, VkCommandBuffer comman
         barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         barrier.srcAccessMask = (VkAccessFlags)src_access;
         barrier.dstAccessMask = (VkAccessFlags)dst_access;
-        backend->commands.emit(backend->vk.vkCmdPipelineBarrier, command_buffer, (VkPipelineStageFlags)src_stages,
-                               (VkPipelineStageFlags)dst_stages, 0, 1, command_array(&barrier), 0, nullptr, 0, nullptr);
+        VkPipelineStageFlags src = (VkPipelineStageFlags)src_stages;
+        VkPipelineStageFlags dst = (VkPipelineStageFlags)dst_stages;
+        src = src != 0 ? src : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        dst = dst != 0 ? dst : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+        backend->commands.emit(backend->vk.vkCmdPipelineBarrier, command_buffer, src, dst, 0, 1,
+                               command_array(&barrier), 0, nullptr, 0, nullptr);
     }
 }
 
@@ -2053,13 +2451,15 @@ extern "C" VkResult vulkan_backend_create(const s_vulkan_backend_create_info *in
         submit_worker_start(backend);
     }
     const VkPhysicalDeviceProperties &properties = backend->properties;
-    vulkan_log(backend, "vulkan: using %s (%s, Vulkan %u.%u.%u, vendor=0x%04x, driver=%u/0x%08x, source_tables=%u)%s%s%s",
+    vulkan_log(backend, "vulkan: using %s (%s, Vulkan %u.%u.%u, vendor=0x%04x, driver=%u/0x%08x, source_tables=%u)%s%s%s%s%s",
                properties.deviceName, device_type_name(properties.deviceType),
                VK_API_VERSION_MAJOR(properties.apiVersion), VK_API_VERSION_MINOR(properties.apiVersion),
                VK_API_VERSION_PATCH(properties.apiVersion), properties.vendorID, (uint32_t)backend->driver_id,
                properties.driverVersion, backend->source_indexing ? backend->source_page_size : 0u,
                backend->validation ? ", validation on" : "", backend->presentation ? ", presentation" : "",
-               backend->dynamic_blend ? ", dyn_blend" : "");
+               backend->dynamic_blend ? ", dyn_blend" : "",
+               !backend->dynamic_rendering ? ", legacy_renderpass" : "",
+               !backend->extended_dynamic_state ? ", static_pso" : "");
     *out_backend = backend;
     return VK_SUCCESS;
 }
@@ -2142,6 +2542,7 @@ extern "C" void vulkan_backend_destroy(s_vulkan_backend *backend)
         vk.vkDestroyFence(backend->device, backend->immediate_fence, 0);
         vk.vkDestroyCommandPool(backend->device, backend->immediate_pool, 0);
         vk.vkDestroyPipelineCache(backend->device, backend->pipeline_cache, 0);
+        render_pass_cache_destroy(backend);
         vk.vkDestroyDevice(backend->device, 0);
 #ifdef HALO3_64BIT
         // Device destruction also releases any images the client left alive.
@@ -2165,6 +2566,7 @@ extern "C" void vulkan_backend_destroy(s_vulkan_backend *backend)
     free(backend->pipeline_layout_index.slots);
     free(backend->persistent_sets);
     auto *storage = reinterpret_cast<s_vulkan_backend_storage *>(backend);
+    if (storage->render_pass_lock) port_gpu_monitor_destroy(storage->render_pass_lock);
     if (storage->pipeline_cache_lock) port_gpu_monitor_destroy(storage->pipeline_cache_lock);
     if (storage->source_layouts) port_gpu_monitor_destroy(storage->source_layouts);
     free(storage);
@@ -2194,6 +2596,8 @@ extern "C" void vulkan_backend_get_device_info(const s_vulkan_backend *backend, 
     out->pipeline_library = backend->pipeline_library;
     out->pipeline_library_fast_link = backend->pipeline_library_fast_link;
     out->vertex_a2b10g10r10_snorm = backend->vertex_a2b10g10r10_snorm;
+    out->extended_dynamic_state = backend->extended_dynamic_state;
+    out->dynamic_rendering = backend->dynamic_rendering;
 }
 
 extern "C" VkResult vulkan_backend_wait_idle(s_vulkan_backend *backend)
@@ -2962,6 +3366,8 @@ static void image_destroy_now(s_vulkan_backend *backend, s_vulkan_image *image)
             if (backend->bindless.set != VK_NULL_HANDLE)
                 for (uint32_t binding = 0; binding < 4; ++binding)
                     bindless_forget(backend, binding, vulkan_gpu_detail::handle_cast<uint64_t>(view));
+            if (!backend->dynamic_rendering)
+                framebuffer_evict_view(backend, view);
             backend->vk.vkDestroyImageView(backend->device, view, 0);
         }
     }
@@ -4244,7 +4650,8 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
     depth.front = stencil_state(state->stencil_front);
     depth.back = stencil_state(state->stencil_back);
     depth.maxDepthBounds = 1.0f;
-    const bool has_dyn_blend_const = source || shader_libraries != nullptr;
+    const bool use_dynamic = source && backend->extended_dynamic_state;
+    const bool has_dyn_blend_const = use_dynamic || shader_libraries != nullptr;
     const bool has_dyn_blend = has_dyn_blend_const && backend->dynamic_blend && state->color_attachment_count > 0;
     VkPipelineColorBlendAttachmentState attachments[VULKAN_MAX_COLOR_ATTACHMENTS] = {};
     for (uint32_t i = 0; i < state->color_attachment_count; i++) {
@@ -4286,7 +4693,7 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
     // depth/stencil, blend constant, and (with EDS3) color blend state as fast-linked libraries.
     VkDynamicState source_states[24];
     uint32_t source_state_count = 0;
-    if (source) {
+    if (use_dynamic) {
         static const VkDynamicState base_source[] = {
             VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE,
             VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS,
@@ -4306,12 +4713,12 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
     }
     VkPipelineDynamicStateCreateInfo dynamic = {};
     dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    if (source) {
+    if (use_dynamic) {
         dynamic.dynamicStateCount = source_state_count;
         dynamic.pDynamicStates = source_states;
     } else {
         dynamic.dynamicStateCount = sizeof(dynamic_states) / sizeof(dynamic_states[0]);
-        if (!input.vertexBindingDescriptionCount)
+        if (!backend->extended_dynamic_state || !input.vertexBindingDescriptionCount)
             --dynamic.dynamicStateCount;
         dynamic.pDynamicStates = dynamic_states;
     }
@@ -4327,7 +4734,15 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
 
     VkGraphicsPipelineCreateInfo create = {};
     create.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-    create.pNext = &rendering;
+    if (backend->dynamic_rendering) {
+        create.pNext = &rendering;
+    } else {
+        create.renderPass = render_pass_compatible(
+            backend, state->color_attachment_count, color_formats,
+            (VkFormat)(state->depth_format ? state->depth_format : state->stencil_format));
+        if (create.renderPass == VK_NULL_HANDLE)
+            return 0;
+    }
     create.stageCount = stage_count;
     create.pStages = stages;
     create.pVertexInputState = &input;
@@ -4400,8 +4815,8 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
         pipeline->dynamic_blend_constants = has_dyn_blend_const;
         pipeline->dynamic_blend = has_dyn_blend;
         pipeline->dynamic_viewport_scissor = true;
-        pipeline->dynamic_vertex_stride = input.vertexBindingDescriptionCount != 0;
-        pipeline->dynamic = source;
+        pipeline->dynamic_vertex_stride = backend->extended_dynamic_state && input.vertexBindingDescriptionCount != 0;
+        pipeline->dynamic = use_dynamic;
     }
     if (fixed_library != VK_NULL_HANDLE) {
         if (!pipeline) {
@@ -6167,14 +6582,105 @@ static void begin_traced_rendering(PFN_vkCmdBeginRendering begin, VkCommandBuffe
     begin(cb, &info);
 }
 
+static void begin_legacy_render_pass(s_vulkan_backend *backend, VkCommandBuffer cb, const VkRenderingInfo &info,
+                                     const VkFormat *color_formats, VkFormat depth_format, bool has_stencil,
+                                     s_vulkan_gpu_pass_span *span)
+{
+    if (span) {
+        auto count = [&](const VkRenderingAttachmentInfo *attachment) {
+            if (attachment && attachment->imageView) {
+                span->discard_loads += attachment->loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                span->discard_stores += attachment->storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                span->readonly_stores += attachment->storeOp == VK_ATTACHMENT_STORE_OP_NONE;
+            }
+        };
+        for (uint32_t i = 0; i < info.colorAttachmentCount; ++i)
+            count(&info.pColorAttachments[i]);
+        count(info.pDepthAttachment);
+        count(info.pStencilAttachment);
+    }
+    s_render_pass_key rp_key = {};
+    rp_key.color_count = info.colorAttachmentCount;
+    VkImageView views[VULKAN_MAX_COLOR_ATTACHMENTS + 1] = {};
+    VkClearValue clear_values[VULKAN_MAX_COLOR_ATTACHMENTS + 1] = {};
+    uint32_t view_count = 0;
+    for (uint32_t i = 0; i < info.colorAttachmentCount; ++i) {
+        const VkRenderingAttachmentInfo &a = info.pColorAttachments[i];
+        if (!a.imageView || color_formats[i] == VK_FORMAT_UNDEFINED) {
+            rp_key.color_formats[i] = VK_FORMAT_UNDEFINED;
+            continue;
+        }
+        rp_key.color_formats[i] = color_formats[i];
+        rp_key.color_load_ops[i] = a.loadOp;
+        rp_key.color_store_ops[i] = (!backend->store_op_none && a.storeOp == VK_ATTACHMENT_STORE_OP_NONE)
+                                        ? VK_ATTACHMENT_STORE_OP_STORE
+                                        : a.storeOp;
+        rp_key.color_layouts[i] = a.imageLayout;
+        views[view_count] = a.imageView;
+        clear_values[view_count] = a.clearValue;
+        ++view_count;
+    }
+    if (info.pDepthAttachment && info.pDepthAttachment->imageView && depth_format != VK_FORMAT_UNDEFINED) {
+        const VkRenderingAttachmentInfo &d = *info.pDepthAttachment;
+        rp_key.depth_format = depth_format;
+        rp_key.depth_load_op = d.loadOp;
+        rp_key.depth_store_op = (!backend->store_op_none && d.storeOp == VK_ATTACHMENT_STORE_OP_NONE)
+                                    ? VK_ATTACHMENT_STORE_OP_STORE
+                                    : d.storeOp;
+        rp_key.depth_layout = d.imageLayout;
+        rp_key.has_stencil = has_stencil ? 1u : 0u;
+        if (has_stencil && info.pStencilAttachment) {
+            const VkRenderingAttachmentInfo &st = *info.pStencilAttachment;
+            rp_key.stencil_load_op = st.loadOp;
+            rp_key.stencil_store_op = (!backend->store_op_none && st.storeOp == VK_ATTACHMENT_STORE_OP_NONE)
+                                          ? VK_ATTACHMENT_STORE_OP_STORE
+                                          : st.storeOp;
+        } else {
+            rp_key.stencil_load_op = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            rp_key.stencil_store_op = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        }
+        views[view_count] = d.imageView;
+        clear_values[view_count].depthStencil.depth = d.clearValue.depthStencil.depth;
+        clear_values[view_count].depthStencil.stencil =
+            (has_stencil && info.pStencilAttachment) ? info.pStencilAttachment->clearValue.depthStencil.stencil : 0u;
+        ++view_count;
+    }
+    VkRenderPass pass = render_pass_get_or_create(backend, rp_key);
+    VkRenderPass compat = render_pass_compatible(backend, info.colorAttachmentCount, rp_key.color_formats,
+                                                 rp_key.depth_format);
+    const uint32_t fb_width = (uint32_t)info.renderArea.offset.x + info.renderArea.extent.width;
+    const uint32_t fb_height = (uint32_t)info.renderArea.offset.y + info.renderArea.extent.height;
+    VkFramebuffer fb = framebuffer_get_or_create(backend, compat, views, view_count, fb_width, fb_height);
+    if (pass == VK_NULL_HANDLE || fb == VK_NULL_HANDLE)
+        return;
+    VkRenderPassBeginInfo begin = {};
+    begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    begin.renderPass = pass;
+    begin.framebuffer = fb;
+    begin.renderArea = info.renderArea;
+    begin.clearValueCount = view_count;
+    begin.pClearValues = view_count ? clear_values : nullptr;
+    backend->vk.vkCmdBeginRenderPass(cb, &begin, VK_SUBPASS_CONTENTS_INLINE);
+}
+
 struct s_deferred_rendering {
+    s_vulkan_backend *backend;
     PFN_vkCmdBeginRendering begin;
     s_vulkan_gpu_pass_span *span;
     VkRenderingInfo info;
     VkRenderingAttachmentInfo colors[VULKAN_MAX_COLOR_ATTACHMENTS], depth, stencil;
     VkRenderingAttachmentInfo *previous[VULKAN_MAX_COLOR_ATTACHMENTS + 2];
+    VkFormat color_formats[VULKAN_MAX_COLOR_ATTACHMENTS];
+    VkFormat depth_format;
+    uint32_t has_stencil;
 
-    void operator()(VkCommandBuffer cb) const { begin_traced_rendering(begin, cb, info, span); }
+    void operator()(VkCommandBuffer cb) const
+    {
+        if (backend->dynamic_rendering)
+            begin_traced_rendering(begin, cb, info, span);
+        else
+            begin_legacy_render_pass(backend, cb, info, color_formats, depth_format, has_stencil != 0, span);
+    }
 
     void finish(s_vulkan_backend *backend)
     {
@@ -6184,7 +6690,8 @@ struct s_deferred_rendering {
             if (a.loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE) {
                 a.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
             } else if (a.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) {
-                if (a.storeOp == VK_ATTACHMENT_STORE_OP_STORE) a.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+                if (backend->store_op_none && a.storeOp == VK_ATTACHMENT_STORE_OP_STORE)
+                    a.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
                 if (backend->load_op_none && !(backend->pass_tests & bit) && a.storeOp == VK_ATTACHMENT_STORE_OP_NONE) {
                     // Neither operation accesses memory. A subsequent overwrite
                     // can still discard the last pass that really used this aspect.
@@ -6207,20 +6714,33 @@ static void begin_rendering(s_vulkan_backend *backend, VkCommandBuffer cmd, cons
     auto *span = backend->pass_trace_active_span
                      ? &backend->frames[backend->frame_index].pass_trace->spans[backend->pass_trace_active_span - 1]
                      : nullptr;
+    VkFormat color_formats[VULKAN_MAX_COLOR_ATTACHMENTS] = {};
+    for (uint32_t i = 0; i < rendering.colorAttachmentCount; ++i)
+        color_formats[i] = colors[i] ? (VkFormat)colors[i]->desc.format : VK_FORMAT_UNDEFINED;
+    const VkFormat depth_format = depth_image ? (VkFormat)depth_image->desc.format : VK_FORMAT_UNDEFINED;
+    const bool has_stencil = rendering.pStencilAttachment != nullptr;
     auto *op = backend->commands.reserve<s_deferred_rendering>(cmd);
     backend->deferred_pass = op;
     backend->deferred_pass_epoch = backend->commands.epoch;
     backend->pass_writes = backend->pass_tests = 0;
     if (!op) {
-        begin_traced_rendering(backend->vk.vkCmdBeginRendering, cmd, rendering, span);
+        if (backend->dynamic_rendering)
+            begin_traced_rendering(backend->vk.vkCmdBeginRendering, cmd, rendering, span);
+        else
+            begin_legacy_render_pass(backend, cmd, rendering, color_formats, depth_format, has_stencil, span);
         return;
     }
+    op->backend = backend;
     op->begin = backend->vk.vkCmdBeginRendering;
     op->span = span;
     op->info = rendering;
     op->info.pColorAttachments = rendering.colorAttachmentCount ? op->colors : nullptr;
     op->info.pDepthAttachment = rendering.pDepthAttachment ? &op->depth : nullptr;
     op->info.pStencilAttachment = rendering.pStencilAttachment ? &op->stencil : nullptr;
+    for (uint32_t i = 0; i < VULKAN_MAX_COLOR_ATTACHMENTS; ++i)
+        op->color_formats[i] = color_formats[i];
+    op->depth_format = depth_format;
+    op->has_stencil = has_stencil ? 1u : 0u;
     auto track = [&](s_vulkan_image *image, VkRenderingAttachmentInfo &copy,
                      const VkRenderingAttachmentInfo &attachment, uint32_t slot, uint32_t index) {
         copy = attachment;
@@ -6355,7 +6875,10 @@ extern "C" void vulkan_cmd_end_rendering(s_vulkan_backend *backend)
         backend->deferred_pass->finish(backend);
     backend->deferred_pass = nullptr;
     occlusion_suspend(backend, command_buffer);
-    backend->commands.emit(backend->vk.vkCmdEndRendering, command_buffer);
+    if (backend->dynamic_rendering)
+        backend->commands.emit(backend->vk.vkCmdEndRendering, command_buffer);
+    else
+        backend->commands.emit(backend->vk.vkCmdEndRenderPass, command_buffer);
     if (__builtin_expect(backend->pass_trace_active_span != 0, 0)) {
         pass_trace_end(backend, command_buffer, backend->pass_trace_active_span);
         backend->pass_trace_active_span = 0;
@@ -7366,7 +7889,9 @@ extern "C" void vulkan_cmd_begin_rendering_images(s_vulkan_backend *backend, s_v
         }
         // LOAD + NONE preserves an untouched live aspect without a tile store.
         // On first use that aspect has no contents to preserve or write back.
-        const auto untouched_store = new_depth ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_NONE;
+        const auto untouched_store =
+            new_depth ? VK_ATTACHMENT_STORE_OP_DONT_CARE
+                      : (backend->store_op_none ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE);
         if (flags & k_vulkan_untouched_depth) depth.storeOp = untouched_store;
         if (has_stencil && (flags & k_vulkan_untouched_stencil)) stencil.storeOp = untouched_store;
     }

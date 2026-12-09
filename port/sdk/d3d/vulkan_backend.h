@@ -113,6 +113,8 @@ struct s_vulkan_device_info {
                                   features, when the device has it, unless $HALO3_PIPELINE_LIBRARY is 0 */
     uint32_t pipeline_library_fast_link; /* graphicsPipelineLibraryFastLinking: linking without optimization is cheap */
     uint32_t vertex_a2b10g10r10_snorm;   /* 1 when VK_FORMAT_A2B10G10R10_SNORM_PACK32 has VERTEX_BUFFER_BIT */
+    uint32_t extended_dynamic_state;     /* 1 when EDS1+EDS2 (core 1.3 or VK_EXT_extended_dynamic_state{,2}) are on */
+    uint32_t dynamic_rendering;          /* 1 when dynamicRendering (core 1.3 or VK_KHR_dynamic_rendering) is on */
 };
 
 VkResult vulkan_backend_create(const struct s_vulkan_backend_create_info *info, s_vulkan_backend **out_backend);

@@ -231,21 +231,13 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
         String configured = ini.get("paths", "shaders_pack", "");
         if (!configured.isEmpty()) {
             File file = resolve(configured);
-            return DiscImport.validPack(file) ? file : null;
+            if (DiscImport.validPack(file)) return file;
         }
-        // Match port_config's automatic search for existing Android installations.
-        String dataDir = ini.get("paths", "userdata_dir", "");
-        File user = dataDir.isEmpty() ? getFilesDir() : resolve(dataDir);
-        File managed = new File(user, "shaders/halo3_shaders.pack");
-        File bindless = new File(user, "shaders/halo3_shaders.abi6.pack");
-        if (DiscImport.validPack(managed)) return DiscImport.validPack(bindless) ? bindless : managed;
-        for (String name : new String[]{DiscImport.XENOS, "halo3_shaders_all.pack", "halo3_shaders.pack", DiscImport.PERFORMANCE}) {
-            for (File folder : new File[]{model.root, getFilesDir()}) {
-                File file = new File(folder, name);
-                if (DiscImport.validPack(file)) return file;
-            }
+        for (File folder : new File[]{model.root, getFilesDir()}) {
+            File file = new File(folder, DiscImport.PERFORMANCE);
+            if (DiscImport.validPack(file)) return file;
         }
-        return DiscImport.validPack(bindless) ? bindless : null;
+        return null;
     }
     private void inspect() throws IOException {
         ready = hasDisc = false;
@@ -357,7 +349,7 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
         if (!model.busy && model.prepared) {
             LinearLayout settings = card(secondary, false);
             label(settings, "Settings", 19, TEXT);
-            label(settings, "Display, shaders and launch preferences", 15, MUTED);
+            label(settings, "Display, language and launch preferences", 15, MUTED);
             action(settings, "Open settings", false, this::settings);
         }
     }
@@ -444,20 +436,6 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
                     sizes.labels.values().toArray(new String[0]));
             Spinner fps = choice(form, "FPS cap", snapshot.get("display", "fps_cap", "60"), "60", "120");
             Spinner shadow = choice(form, "Shadow resolution", snapshot.get("display", "shadow_resolution", "512"), "512", "1024");
-            Map<String, String> packs = new LinkedHashMap<>();
-            File clean = new File(model.root, DiscImport.PERFORMANCE), xenos = new File(model.root, DiscImport.XENOS);
-            if (DiscImport.validPack(clean)) packs.put("Performance", clean.toString());
-            if (DiscImport.validPack(xenos)) packs.put("Original", xenos.toString());
-            String selected = "Automatic";
-            for (Map.Entry<String, String> pack : packs.entrySet())
-                if (activePack != null && pack.getValue().equals(activePack.toString())) selected = pack.getKey();
-            String configured = snapshot.get("paths", "shaders_pack", "");
-            if (selected.equals("Automatic") && !configured.isEmpty()) {
-                selected = "Configured (" + packLabel(new File(configured)) + ")";
-                packs.put(selected, configured);
-            }
-            String original = selected;
-            Spinner shader = choice(form, "Shader pack", selected, packs.keySet().toArray(new String[0]));
             String mapsDirCfg = snapshot.get("paths", "maps_dir", "");
             File discDir = mapsDirCfg.isEmpty() ? model.root : resolve(mapsDirCfg);
             if (!mapsDirCfg.isEmpty() && new File(discDir, "mainmenu.map").isFile() && !new File(discDir, "maps").isDirectory())
@@ -518,11 +496,6 @@ public final class Halo3LauncherActivity extends Activity implements LauncherMod
                     if (edited) ini.set("display", "resolution", value);
                     edited |= applyChoice(ini, snapshot, "fps_cap", fps, "60");
                     edited |= applyChoice(ini, snapshot, "shadow_resolution", shadow, "1024");
-                    String chosen = shader.getSelectedItem().toString();
-                    if (!chosen.equals(original)) {
-                        ini.set("paths", "shaders_pack", packs.get(chosen));
-                        edited = true;
-                    }
                     String chosenLang = language.getSelectedItem().toString();
                     if (!chosenLang.equals(originalLang)) {
                         String code = langMap.get(chosenLang);

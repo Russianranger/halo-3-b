@@ -32,7 +32,6 @@ final class Updates {
 
     void bundle(File root, DiscImport.Progress progress) throws IOException {
         bundlePack(root, DiscImport.PERFORMANCE, "performance.sha256", "bundle", progress);
-        bundlePack(root, DiscImport.XENOS, "original.sha256", "bundle.original", progress);
     }
 
     void bundleHdMapIcons(File userData, DiscImport.Progress progress) throws IOException {
@@ -157,8 +156,6 @@ final class Updates {
         catch (FileNotFoundException absent) { return; }
         File pack = new File(root, name);
         if (DiscImport.validPack(pack)) {
-            // Keep an Original pack imported before the APK supplied its companion.
-            if (name.equals(DiscImport.XENOS) && !prefs.contains(bundleKey)) return;
             if (sha.equals(prefs.getString(bundleKey, "")) ||
                     Release.newer(prefs.getString("hot-tag." + name, ""), version)) return;
         }
@@ -176,7 +173,9 @@ final class Updates {
         File pack = new File(root, DiscImport.PERFORMANCE);
         if (!DiscImport.validPack(pack)) return;
         GameIni ini = ini();
-        if (ini.get("paths", "shaders_pack", "").isEmpty()) {
+        String configured = ini.get("paths", "shaders_pack", "");
+        File existing = configured.isEmpty() ? null : new File(configured);
+        if (existing == null || !existing.isAbsolute() || !DiscImport.validPack(existing)) {
             ini.set("paths", "shaders_pack", pack.getAbsolutePath());
             ini.save();
         }

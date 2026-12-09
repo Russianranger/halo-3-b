@@ -9066,6 +9066,10 @@ extern "C" void *port_find_companion(const char *path, int original,
 
 s_shader_pack *companion_pack(s_shader_pack *selected)
 {
+#ifdef __ANDROID__
+    (void)selected;
+    return nullptr;
+#else
     const bool original = shader_pack_is_xenos(selected);
     const char *path = shader_pack_path(selected);
     auto open_companion = [](const char *candidate, void *context) -> void * {
@@ -9082,6 +9086,7 @@ s_shader_pack *companion_pack(s_shader_pack *selected)
         return nullptr;
     };
     return static_cast<s_shader_pack *>(port_find_companion(path, original, open_companion, selected));
+#endif
 }
 
 // Water uses its CPU tessellator when the device lacks the optional shader stages.
@@ -9213,7 +9218,12 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
         g_log_name = gpu_backend_name(kind);
         const char *explicit_pack = getenv("HALO3_SHADER_PACK");
         const char *path = explicit_pack && *explicit_pack ? explicit_pack : 0;
-        const bool discover_abi6 = kind == k_gpu_backend_vulkan && path == 0;
+        const bool discover_abi6 =
+#ifdef __ANDROID__
+            false;
+#else
+            kind == k_gpu_backend_vulkan && path == 0;
+#endif
         for (uint32_t attempt = 0; attempt < (discover_abi6 ? 2u : 1u) && !g_gpu; ++attempt) {
             shader_pack_close(g_pack);
             g_pack = 0;
@@ -9259,7 +9269,11 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
                 g_pack = shader_pack_open(path);
                 if (!g_pack && !path && kind == k_gpu_backend_vulkan) {
                     char installed[PORT_STORAGE_PATH];
+#ifndef __ANDROID__
                     if (port_storage_data_file("shaders/halo3_shaders.pack", installed))
+                        g_pack = shader_pack_open(installed);
+#endif
+                    if (!g_pack && port_storage_data_file("shaders/halo3_shaders_performance.pack", installed))
                         g_pack = shader_pack_open(installed);
                 }
             }
@@ -11392,6 +11406,31 @@ void PORT_MS_ABI port_vk_draw(const s_port_vk_draw *packet, uint64_t dirty_mask,
         }
         declaration = &instanced_declaration;
         declaration_hash ^= 0x64656331u; // its own pipelines: the vertex input differs from the per-vertex layout
+    }
+    // Without extended dynamic state (Vulkan 1.1), VkVertexInputBindingDescription::stride is
+    // baked statically into the pipeline instead of set per draw via vkCmdBindVertexBuffers2.
+    s_xenos_vertex_declaration static_stride_decl;
+    if (g_vk && !g_gpu->caps.extended_dynamic_state && declaration->stream_mask != 0) {
+        const uint32_t bound_streams = draw.stream_mask() & declaration->stream_mask;
+        bool stride_differs = false;
+        for (uint32_t m = bound_streams; m; m &= m - 1u) {
+            const uint32_t s = (uint32_t)__builtin_ctz(m);
+            if (draw.stream(s).stride != declaration->stream_size[s]) {
+                stride_differs = true;
+                break;
+            }
+        }
+        if (stride_differs) {
+            static_stride_decl = *declaration;
+            uint32_t stride_hash = 0x53747231u;
+            for (uint32_t m = bound_streams; m; m &= m - 1u) {
+                const uint32_t s = (uint32_t)__builtin_ctz(m);
+                static_stride_decl.stream_size[s] = draw.stream(s).stride;
+                stride_hash = mix32(stride_hash ^ (s << 24) ^ draw.stream(s).stride);
+            }
+            declaration = &static_stride_decl;
+            declaration_hash ^= stride_hash;
+        }
     }
     // The DX11 GPU-effect render shaders split the Xbox's one vertex index into (SV_InstanceID, SV_VertexID): a quad
     // list becomes 4-vertex strips, one instance per quad (particle_render.hlsl: index = instance * 4 + corner +
