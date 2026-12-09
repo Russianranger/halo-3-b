@@ -26,6 +26,9 @@
 #include "interface/gui_data.h"
 #include "interface/c_gui_widget.h"
 #include "interface/gui_screens/gui_screen_maximum_party_size.h"
+#ifdef HALO3_BOTS_ENABLED
+#include "../../port/sdk/bots/session.h"
+#endif
 
 bool parse_party_size(void *context, wchar_t *buffer, long count)
 {
@@ -54,7 +57,13 @@ static __forceinline bool c_gui_screen_maximum_party_size_size_is_available(long
 {
     if (party_size == -1)
         return true;
-    return party_size >= user_interface_networking_get_current_party_size() && party_size <= 16;
+    long min_size = user_interface_networking_get_current_party_size();
+#ifdef HALO3_BOTS_ENABLED
+    long bots = bot_lobby_get_count();
+    if (bots > 0 && min_size > bots)
+        min_size -= bots;
+#endif
+    return party_size >= min_size && party_size <= 16;
 }
 
 // @address 0x4d2de0 ?update_availability@c_gui_screen_maximum_party_size@@QAAXXZ

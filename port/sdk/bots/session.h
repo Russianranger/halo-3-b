@@ -42,6 +42,7 @@ void bot_lobby_sync_session();
 void bot_lobby_clear_all();
 void bot_lobby_reset_local_config();
 bool bot_lobby_make_room_for_humans(c_network_session *session, long needed_peers, long needed_players);
+void bot_lobby_trim_to_max_players(c_network_session *session, long max_players);
 long bot_session_real_peer_count(const c_network_session *session);
 bool bot_lobby_populate_initial_participants(game_machine_options &machines, game_player_options *players, bool team_game);
 int bot_lobby_get_count();

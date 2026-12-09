@@ -700,6 +700,10 @@ bool network_squad_session_set_maximum_player_count(long maximum_player_count)
     bool result = false;
     s_network_session *session = 0;
     if (network_life_cycle_in_squad_session(&session)) {
+#ifdef HALO3_BOTS_ENABLED
+        if (maximum_player_count >= 1 && maximum_player_count < session->m_session_membership.m_current_membership.player_count)
+            bot_lobby_trim_to_max_players((c_network_session *)session, maximum_player_count);
+#endif
         if (maximum_player_count >= session->m_session_membership.m_current_membership.player_count) {
             c_network_session_parameter_session_size *parameter = &network_session_interface_parameters(session)->session_size;
             result = parameter->request_set_max_player_count(maximum_player_count);

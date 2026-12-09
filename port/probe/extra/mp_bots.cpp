@@ -4270,6 +4270,16 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
             s.distance += travel;
             if (driving && parent == s.vehicle)
                 (flying ? s.flown : s.driven) += travel;
+        } else if (b.link != 0) {
+            // Instant position jump (teleporter warp or reposition): invalidate stale route so we replan immediately.
+            b.next_plan = tick;
+            b.count = 0;
+            b.link = -1;
+            b.escape_until = 0;
+            b.still_windows = 0;
+            b.interest = NONE;
+            b.desired_seat = NONE;
+            b.approaching_transport = false;
         }
     }
     if (seat_changed && (parent != NONE || left_transport)) {
@@ -5179,7 +5189,7 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
         bool use_lift = (b.interest == NONE || distance(here, pickup) > 4.f) && parent == NONE &&
                         !has_objective && !retreat && tick >= b.lift_cooldown &&
                         (!fight || enemy.range > 5) && (s.slot % 4 == 0 || (tick / 360 + s.slot) % 7 == 0) &&
-                        bot_nav_lift(here, 4.2f, &launch, &landing) &&
+                        bot_nav_lift(here, 10.f, &launch, &landing) &&
                         (!tm_self || tm_self->claim_launch_pad(s.slot, launch, tick));
         float nav_width = 0.f;
         if (driving && !flying) {
@@ -5351,16 +5361,21 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
                 b.lift_cooldown = tick + 90;
             b.link = -1;
             // Only jump over an obstacle if it's actually waist-high and clear at head height (never hop
-            // repeatedly into a 10-foot wall, rock pillar, or Elephant hull!).
+            // repeatedly into a 10-foot wall, rock pillar, or Elephant hull!). Campaign bot relies on
+            // full crouch-jump recovery to climb steep 1.2 WU Sierra 117 terrain ledges.
             if (parent == NONE) {
-                float fwd_ang = b.yaw;
-                bot_point waist_a = {here.x, here.y, here.z + 0.22f};
-                bot_point waist_b = {here.x + 0.85f * cosf(fwd_ang), here.y + 0.85f * sinf(fwd_ang), here.z + 0.22f};
-                bot_point head_a = {here.x, here.y, here.z + 0.68f};
-                bot_point head_b = {here.x + 1.05f * cosf(fwd_ang), here.y + 1.05f * sinf(fwd_ang), here.z + 0.68f};
-                bool jumpable_step = clearance(waist_a, waist_b, me.unit_index) < 0.85f &&
-                                     clearance(head_a, head_b, me.unit_index) > 0.95f;
-                jump = jumpable_step;
+                if (campaign) {
+                    jump = true;
+                } else {
+                    float fwd_ang = b.yaw;
+                    bot_point waist_a = {here.x, here.y, here.z + 0.22f};
+                    bot_point waist_b = {here.x + 0.85f * cosf(fwd_ang), here.y + 0.85f * sinf(fwd_ang), here.z + 0.22f};
+                    bot_point head_a = {here.x, here.y, here.z + 0.68f};
+                    bot_point head_b = {here.x + 1.05f * cosf(fwd_ang), here.y + 1.05f * sinf(fwd_ang), here.z + 0.68f};
+                    bool jumpable_step = clearance(waist_a, waist_b, me.unit_index) < 0.85f &&
+                                         clearance(head_a, head_b, me.unit_index) > 0.95f;
+                    jump = jumpable_step;
+                }
             }
             if (driving && !flying) {
                 const auto *vo = bot_get_object_datum(parent);
@@ -5380,22 +5395,23 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
                     b.reverse_steer = -b.reverse_steer;
                 else
                     b.reverse_steer = (fabsf(rl - rr) > 0.08f) ? (rl >= rr ? 1 : -1) : ((s.recoveries & 1) ? 1 : -1);
-            } else if (parent == NONE && b.still_windows >= 1) {
+            } else if (parent == NONE && (!campaign ? b.still_windows >= 1 : b.still_windows >= 2)) {
                 // Immediately pick the clearest floor-supported side detour around walls/pillars/Elephants
                 // (never escape out into empty air over Guardian/Construct cliff railings!).
                 WalkTerrain esc_floor = {me.unit_index, NONE};
                 float best = -1.f;
                 float fallback_best = -1.f;
                 float fallback_heading = h3bots::angle(b.yaw + 3.14159265f);
-                float offset = b.yaw + ((s.recoveries & 1) ? 1.15f : -1.15f);
+                float offset = campaign ? (random_choice(b) % 8 * .785398f)
+                                        : (b.yaw + ((s.recoveries & 1) ? 1.15f : -1.15f));
                 for (int i = 0; i < 8; ++i) {
                     float angle = offset + i * .785398f;
                     float ca = cosf(angle), sa = sinf(angle);
                     bot_point near_pt = {here.x + 0.85f * ca, here.y + 0.85f * sa, here.z};
                     bot_point far_pt = {here.x + 1.65f * ca, here.y + 1.65f * sa, here.z};
-                    bool near_ok = esc_floor.supported(near_pt, 3.0f);
-                    bool far_ok = near_ok && esc_floor.supported(far_pt, 4.0f);
-                    bot_point end = {eye.x + 3.0f * ca, eye.y + 3.0f * sa, eye.z};
+                    bool near_ok = campaign || esc_floor.supported(near_pt, 3.0f);
+                    bool far_ok = campaign || (near_ok && esc_floor.supported(far_pt, 4.0f));
+                    bot_point end = {eye.x + (campaign ? 2.4f : 3.0f) * ca, eye.y + (campaign ? 2.4f : 3.0f) * sa, eye.z};
                     float clear = clearance(eye, end, me.unit_index);
                     if (far_ok && clear > best) {
                         best = clear;
@@ -5817,6 +5833,9 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
         jump |= enemy.range < 2.6f;
     } else if (fight && !directive_active && !s.objective && !retreat && !finisher && !boarding_enemy_plat &&
                !enemy_is_platform &&
+               !(enemy.range > 5.f && b.count >= 2 && b.route_platform == NONE &&
+                 b.route[b.count - 2].link_kind == 1 &&
+                 distance(here, b.route[b.count - 2].position) < 4.5f) &&
                enemy.range < (campaign ? MIN(9.f, wp.ideal + 2.f) : MAX(14.f, wp.ideal + 4.f)) &&
                b.link < 0 && b.interest == NONE && parent == NONE &&
                (campaign || enemy.range < wp.minimum ||
@@ -5941,52 +5960,89 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
         a.move.y = 0;
     }
     if (tick < b.escape_until && !driving && (!b.geometry_route || b.still_windows >= 2)) {
-        a.move.x = cosf(b.escape_heading - b.yaw);
-        a.move.y = sinf(b.escape_heading - b.yaw);
-        if (campaign && b.still_windows >= 2 && b.escape_until - tick < 12)
-            a.flags |= 1;
+        if (!campaign || b.still_windows >= 2) {
+            a.move.x = cosf(b.escape_heading - b.yaw);
+            a.move.y = sinf(b.escape_heading - b.yaw);
+        } else {
+            a.move.y = (s.recoveries % 2 ? .8f : -.8f);
+        }
+        if (campaign) {
+            jump |= (b.escape_until - tick) == 12;
+            if (b.still_windows >= 2 && b.escape_until - tick < 12)
+                a.flags |= 1;
+        }
     }
-    if (parent == NONE && b.link < 0 && b.route_platform == NONE && (a.move.x != 0.f || a.move.y != 0.f)) {
+    const bool approaching_link = b.link >= 0 || b.launch_tick != 0 ||
+                                  (b.waypoint < b.count && b.route_platform == NONE &&
+                                   b.route[b.waypoint].link_kind >= 0 &&
+                                   distance(here, b.route[b.waypoint].position) < 2.2f) ||
+                                  (b.count >= 2 && b.route_platform == NONE &&
+                                   b.route[b.count - 2].link_kind == 1 &&
+                                   distance(here, b.route[b.count - 2].position) < 4.5f);
+    if (parent == NONE && !approaching_link && b.route_platform == NONE && (a.move.x != 0.f || a.move.y != 0.f)) {
         // Universal ledge/void safety guard (both Campaign & MP) applied AFTER strafing, spacing,
         // kiting, finisher, and stuck-escape so bots never walk, strafe, or hop off Guardian/Construct
         // cliffs or railings into bottomless voids.
         WalkTerrain floor = {me.unit_index, NONE};
         float movement = b.yaw + atan2f(a.move.y, a.move.x);
         float cm = cosf(movement), sm = sinf(movement);
-        bot_point near_pt = {here.x + .75f * cm, here.y + .75f * sm, here.z};
-        bot_point far_pt = {here.x + 1.45f * cm, here.y + 1.45f * sm, here.z};
-        bot_point chest = {here.x, here.y, here.z + .50f};
-        bot_point lookahead = {near_pt.x, near_pt.y, near_pt.z + .50f};
-        // Stricter drop threshold when strafing/backpedaling in combat; deeper drop check for void cliffs.
-        const bool lateral_or_back = fight && (a.move.x < .15f || fabsf(a.move.y) > .25f);
-        const float near_drop = campaign ? 4.0f : (lateral_or_back ? 3.2f : 5.0f);
-        const float far_drop = campaign ? 4.5f : (lateral_or_back ? 3.8f : 5.8f);
-        const bool wall_blocking = clearance(chest, lookahead, me.unit_index) <= .96f;
-        const bool near_safe = floor.supported(near_pt, near_drop);
-        const bool far_safe = near_safe && floor.supported(far_pt, far_drop);
-        if (!wall_blocking && (!near_safe || !far_safe)) {
-            a.move = {};
-            jump = false;
-            b.strafe_dir = -b.strafe_dir;
-            if (!near_safe)
+        if (campaign) {
+            bot_point edge = {here.x + .70f * cm, here.y + .70f * sm, here.z};
+            bot_point chest = {here.x, here.y, here.z + .4f};
+            bot_point lookahead = {edge.x, edge.y, edge.z + .4f};
+            if (!floor.supported(edge, 4.f) && floor.supported(here, .5f) &&
+                clearance(chest, lookahead, me.unit_index) > .99f) {
+                a.move = {};
+                jump = false;
+                b.strafe_dir = -b.strafe_dir;
                 b.next_plan = tick;
-            const float sides[] = {.65f, -.65f, 1.25f, -1.25f, 1.90f, -1.90f, 2.55f, -2.55f, 3.14159265f};
-            for (float side : sides) {
-                float angle = movement + side;
-                float ca = cosf(angle), sa = sinf(angle);
-                bot_point e1 = {here.x + .75f * ca, here.y + .75f * sa, here.z};
-                bot_point e2 = {here.x + 1.45f * ca, here.y + 1.45f * sa, here.z};
-                if (floor.supported(e1, 2.2f) && floor.supported(e2, 3.5f)) {
-                    a.move.x = .78f * cosf(angle - b.yaw);
-                    a.move.y = .78f * sinf(angle - b.yaw);
-                    break;
+                const float sides[] = {.7f, -.7f, 1.4f, -1.4f, 2.2f, -2.2f, 3.14159265f};
+                for (float side : sides) {
+                    float angle = movement + side;
+                    bot_point e1 = {here.x + .70f * cosf(angle), here.y + .70f * sinf(angle), here.z};
+                    if (floor.supported(e1, 2.5f)) {
+                        a.move.x = .8f * cosf(angle - b.yaw);
+                        a.move.y = .8f * sinf(angle - b.yaw);
+                        break;
+                    }
                 }
             }
-        } else if (jump && !campaign) {
-            // Never trigger an optional combat/traversal hop if the ballistic landing ahead goes off a ledge!
-            bot_point hop_far = {here.x + 2.25f * cm, here.y + 2.25f * sm, here.z};
-            if (!floor.supported(hop_far, 4.5f))
+        } else {
+            bot_point near_pt = {here.x + .75f * cm, here.y + .75f * sm, here.z};
+            bot_point far_pt = {here.x + 1.45f * cm, here.y + 1.45f * sm, here.z};
+            bot_point chest = {here.x, here.y, here.z + .50f};
+            bot_point lookahead = {near_pt.x, near_pt.y, near_pt.z + .50f};
+            // Stricter drop threshold when strafing/backpedaling in combat; deeper drop check for void cliffs.
+            const bool lateral_or_back = fight && (a.move.x < .15f || fabsf(a.move.y) > .25f);
+            const float near_drop = lateral_or_back ? 3.2f : 5.0f;
+            const float far_drop = lateral_or_back ? 3.8f : 5.8f;
+            const bool wall_blocking = clearance(chest, lookahead, me.unit_index) <= .96f;
+            const bool near_safe = floor.supported(near_pt, near_drop);
+            const bool far_safe = near_safe && floor.supported(far_pt, far_drop);
+            if (!wall_blocking && (!near_safe || !far_safe)) {
+                a.move = {};
                 jump = false;
+                b.strafe_dir = -b.strafe_dir;
+                if (!near_safe)
+                    b.next_plan = tick;
+                const float sides[] = {.65f, -.65f, 1.25f, -1.25f, 1.90f, -1.90f, 2.55f, -2.55f, 3.14159265f};
+                for (float side : sides) {
+                    float angle = movement + side;
+                    float ca = cosf(angle), sa = sinf(angle);
+                    bot_point e1 = {here.x + .75f * ca, here.y + .75f * sa, here.z};
+                    bot_point e2 = {here.x + 1.45f * ca, here.y + 1.45f * sa, here.z};
+                    if (floor.supported(e1, 2.2f) && floor.supported(e2, 3.5f)) {
+                        a.move.x = .78f * cosf(angle - b.yaw);
+                        a.move.y = .78f * sinf(angle - b.yaw);
+                        break;
+                    }
+                }
+            } else if (jump) {
+                // Never trigger an optional combat/traversal hop if the ballistic landing ahead goes off a ledge!
+                bot_point hop_far = {here.x + 2.25f * cm, here.y + 2.25f * sm, here.z};
+                if (!floor.supported(hop_far, 4.5f))
+                    jump = false;
+            }
         }
     }
     if (narrow) {

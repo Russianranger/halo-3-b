@@ -82,7 +82,7 @@ function(bot_game_source unit original out)
     bot_insert("    virtual bool get_string_id_value(long index, long property, long *out_value);"
       "    virtual bool get_text_value(long index, long property, c_static_wchar_string<1024> *out_value) {\n        if (index >= 0 && index < m_item_count && out_value)\n            return bot_lobby_player_select_get_text(m_item_ids[index], m_target_player, out_value->m_string, 1024);\n        return false;\n    }")
     bot_insert("        datasource->add_action(_player_select_string_service_record,"
-      "        if (bot_identifier(datasource->m_target_player)) {\n            datasource->add_action(0x7b01, true);\n            datasource->add_action(0x7b02, squad_leader);\n            datasource->add_action(0x7b04, squad_leader);\n            return;\n        }")
+      "        if (bot_identifier(datasource->m_target_player)) {\n            datasource->add_action(0x7b01, squad_leader);\n            datasource->add_action(0x7b02, squad_leader);\n            datasource->add_action(0x7b04, squad_leader);\n            return;\n        }")
     bot_insert("            switch (chosen)\n            {"
       "            if (bot_lobby_player_select_chosen(this, chosen)) return true;")
   elseif(unit STREQUAL "tu/interfacelibxbox/c_gui_text_widget.cpp")

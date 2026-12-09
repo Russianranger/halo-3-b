@@ -113,6 +113,7 @@ struct BotLobbyState {
     BotSlotConfig slots[k_max_bots];
     long last_sync_update_number;
     int last_sync_mode;
+    int last_sync_cap;
     bool last_sync_teams;
     bool last_sync_was_host;
     long last_connection_id;
@@ -236,6 +237,7 @@ void ensure_initialized() {
     g_lobby.team_mode = 0;
     g_lobby.last_sync_update_number = -1;
     g_lobby.last_sync_mode = -1;
+    g_lobby.last_sync_cap = -1;
     g_lobby.last_sync_was_host = false;
     g_lobby.last_connection_id = -1;
     g_lobby.last_sync_session = nullptr;
@@ -645,6 +647,8 @@ void bot_lobby_reset_local_config() {
     }
     g_lobby.count = 0;
     g_lobby.last_sync_update_number = -1;
+    g_lobby.last_sync_mode = -1;
+    g_lobby.last_sync_cap = -1;
     g_lobby.last_sync_was_host = false;
     g_lobby.last_connection_id = -1;
     g_lobby.last_sync_session = nullptr;
@@ -764,6 +768,58 @@ bool bot_lobby_make_room_for_humans(c_network_session *session, long needed_peer
                 g_lobby.count, membership->m_current_membership.peer_count, membership->m_current_membership.player_count);
     }
     return changed;
+}
+
+void bot_lobby_trim_to_max_players(c_network_session *session, long max_players) {
+    ensure_initialized();
+    if (!session || !session->established() || !session->is_host())
+        return;
+    if (session->m_session_type != _network_session_type_squad)
+        return;
+    if (max_players < 1)
+        return;
+    c_network_session_membership *membership = &session->m_session_membership;
+    long real_humans = 0;
+    for (long p = membership->get_first_player(); p != -1; p = membership->get_next_player(p)) {
+        const s_network_session_player *pl = membership->get_player(p);
+        if (pl && !bot_identifier(pl->identifier))
+            ++real_humans;
+    }
+    // Never trim bots if the requested max_players is below real human count (the call will be rejected anyway).
+    if (max_players < real_humans)
+        return;
+    long over = membership->m_current_membership.player_count - max_players;
+    if (over <= 0)
+        return;
+    bool changed = false;
+    for (int i = k_max_bots - 1; i >= 0 && over > 0; --i) {
+        if (!g_lobby.slots[i].active)
+            continue;
+        s_player_identifier pid;
+        make_bot_identifier(g_lobby.slots[i].id, &pid);
+        long p_idx = membership->get_player_from_identifier(&pid);
+        if (p_idx != -1) {
+            long vp_idx = membership->get_player(p_idx)->peer_index;
+            membership->remove_player(p_idx);
+            changed = true;
+            --over;
+            if (vp_idx != -1 && membership->is_peer_valid(vp_idx)) {
+                const s_network_session_peer *vp = membership->get_peer(vp_idx);
+                if (vp && bot_is_virtual_peer(vp->secure_address) && vp->player_count == 0)
+                    membership->remove_peer(vp_idx);
+            }
+        }
+        g_lobby.slots[i].active = false;
+        g_lobby.slots[i].name[0] = 0;
+    }
+    if (changed) {
+        g_lobby.count = count_active_bots();
+        membership->increment_update();
+        g_lobby.dirty = false;
+        g_lobby.last_sync_update_number = membership->m_current_membership.update_number;
+        bot_log("[lobby-bots] trimmed bots for max_players=%ld (remaining_bots=%d players=%ld)",
+                max_players, g_lobby.count, membership->m_current_membership.player_count);
+    }
 }
 
 int bot_lobby_get_count() {
@@ -897,14 +953,30 @@ void bot_lobby_sync_session() {
     g_lobby.last_connection_id = squad->m_connection_identifier;
     g_lobby.last_sync_session = squad;
 
+    int cap = bots_allowed_in_mode ? max_allowed_bots() : 0;
+
     if (!g_lobby.dirty && !session_changed &&
         g_lobby.last_sync_update_number == membership->m_current_membership.update_number &&
         g_lobby.last_sync_mode == (int)mode &&
+        g_lobby.last_sync_cap == cap &&
         g_lobby.last_sync_teams == team_game) {
         return;
     }
 
-    int cap = bots_allowed_in_mode ? max_allowed_bots() : 0;
+    // If the host lowered Custom Games max player count (or humans joined), trim active slots cleanly
+    // so Game Options -> Bots and Active Roster stay in sync. Do NOT erase slots when leaving Custom Games
+    // (bots_allowed_in_mode == false), so returning from Campaign/Forge/Theater/Matchmaking restores them.
+    if (bots_allowed_in_mode) {
+        int active_now = count_active_bots();
+        for (int i = k_max_bots - 1; i >= 0 && active_now > cap; --i) {
+            if (g_lobby.slots[i].active) {
+                g_lobby.slots[i].active = false;
+                g_lobby.slots[i].name[0] = 0;
+                --active_now;
+            }
+        }
+        g_lobby.count = active_now;
+    }
 
     int active_indices[k_max_bots];
     int active_count = 0;
@@ -1100,6 +1172,7 @@ void bot_lobby_sync_session() {
     g_lobby.dirty = false;
     g_lobby.last_sync_update_number = membership->m_current_membership.update_number;
     g_lobby.last_sync_mode = (int)mode;
+    g_lobby.last_sync_cap = cap;
     g_lobby.last_sync_teams = team_game;
 }
 
@@ -1910,18 +1983,41 @@ bool bot_game_options_parameter_commit(long parameter, long index) {
 // ============================================================================
 bool bot_lobby_player_select_get_text(long action_id, const s_player_identifier &target,
                                       wchar_t *out, long max_chars) {
+    if (!out || max_chars <= 0 || !bot_identifier(target))
+        return false;
     if (g_mm.backfill_active || network_life_cycle_squad_session_get_ui_game_mode() != _gui_game_mode_multiplayer)
         return false;
     BotSlotConfig *slot = find_slot_by_identifier(target);
-    if (!slot || !slot->active)
-        return false;
+    bool have_local_slot = (slot != nullptr && slot->active);
+    int team_idx = have_local_slot ? (slot->team & 7) : 0;
+    if (!have_local_slot) {
+        // Non-host human client inspecting a host-controlled bot in Active Roster: read team from replicated membership.
+        c_network_session *squad = nullptr;
+        if (network_life_cycle_try_and_get_squad_session(&squad) && squad && squad->established()) {
+            const c_network_session_membership *m = squad->get_session_membership();
+            if (m && m->has_membership()) {
+                long pidx = m->get_player_from_identifier(&target);
+                if (pidx != -1) {
+                    const s_network_session_player *pl = m->get_player(pidx);
+                    if (pl && (unsigned)pl->configuration.host.user_team_index < 8)
+                        team_idx = pl->configuration.host.user_team_index;
+                }
+            }
+        }
+    }
     char buf[128] = {};
     switch (action_id) {
     case k_bot_action_difficulty:
-        snprintf(buf, sizeof(buf), "DIFFICULTY: %s", k_diff_upper[slot->difficulty]);
+        if (have_local_slot)
+            snprintf(buf, sizeof(buf), "DIFFICULTY: %s", k_diff_upper[slot->difficulty]);
+        else
+            snprintf(buf, sizeof(buf), "DIFFICULTY: HOST");
         break;
     case k_bot_action_team:
-        snprintf(buf, sizeof(buf), "TEAM: %s", k_team_names[slot->team & 7]);
+        if (!custom_games_team_mode_available())
+            snprintf(buf, sizeof(buf), "TEAM: NONE (FFA)");
+        else
+            snprintf(buf, sizeof(buf), "TEAM: %s", k_team_names[team_idx]);
         break;
     case k_bot_action_remove:
         snprintf(buf, sizeof(buf), "REMOVE BOT");
