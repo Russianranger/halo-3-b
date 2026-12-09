@@ -2663,17 +2663,47 @@ struct WalkTerrain {
                hit.plane.n.k > .5f;
     }
 
-    bool walk(bot_point from, bot_point &to) const {
-        real_point3d top = {to.x, to.y, from.z + .45f};
-        real_vector3d down = {0, 0, -1.25f};
+    // Slope-aware ground check from `from` to horizontal target `to_xy`: handles upward ramps up to
+    // Halo 3's 50-degree Spartan walkable slope without mistaking them for voids, while verifying
+    // sloped headroom clearance so upper balconies above a ceiling are never falsely matched, and
+    // rejecting steep (>41 deg) cliff bevels/corbels below a drop-off.
+    bool supported_step(bot_point from, bot_point to_xy, float drop, float *out_z = nullptr) const {
+        float dx = to_xy.x - from.x, dy = to_xy.y - from.y;
+        float horiz = sqrtf(dx * dx + dy * dy);
+        float max_rise = MAX(.38f, MIN(1.50f, horiz * 1.20f));
         collision_result hit;
-        if (!collision_test_vector(k_biped_ground_collision_flags, false, &top, &down, unit, ignore, NONE,
-                                   &hit) ||
-            hit.fraction <= .02f || hit.plane.n.k < .65f)
-            return false;
-        to.z = hit.point.z;
-        if (to.z - from.z > .36f || from.z - to.z > .75f)
-            return false;
+        if (horiz > .05f) {
+            real_point3d up_start = {to_xy.x, to_xy.y, from.z + max_rise + .20f};
+            real_vector3d up_down = {0, 0, -(max_rise + .32f)};
+            if (collision_test_vector(k_biped_ground_collision_flags, false, &up_start, &up_down, unit, ignore, NONE,
+                                      &hit) &&
+                hit.object_index == NONE && hit.fraction > .01f && hit.plane.n.k >= .645f &&
+                hit.point.z <= from.z + max_rise) {
+                bot_point a = {from.x, from.y, from.z + .52f};
+                bot_point b = {to_xy.x, to_xy.y, hit.point.z + .52f};
+                if (clearance(a, b, unit, ignore) >= .90f) {
+                    if (out_z)
+                        *out_z = hit.point.z;
+                    return true;
+                }
+            }
+        }
+        real_point3d start = {to_xy.x, to_xy.y, from.z + .35f};
+        real_vector3d down = {0, 0, -.35f - drop};
+        if (collision_test_vector(k_biped_ground_collision_flags, false, &start, &down, unit, ignore, NONE, &hit) &&
+            hit.fraction > .01f) {
+            float dz = from.z - hit.point.z;
+            float min_nk = dz > 1.25f ? .75f : .645f;
+            if (hit.plane.n.k >= min_nk) {
+                if (out_z)
+                    *out_z = hit.point.z;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool body_clear(bot_point from, bot_point to) const {
         // Check both shoulders through a doorway as well as headroom on a ramp.
         float dx = to.x - from.x, dy = to.y - from.y;
         float scale = .14f / (sqrtf(dx * dx + dy * dy) + .0001f);
@@ -2685,6 +2715,38 @@ struct WalkTerrain {
                 return false;
         }
         return true;
+    }
+
+    bool walk(bot_point from, bot_point &to) const {
+        float dx = to.x - from.x, dy = to.y - from.y;
+        float horiz = sqrtf(dx * dx + dy * dy);
+        float max_rise = MAX(.36f, MIN(1.55f, horiz * 1.20f));
+        float max_drop = MAX(.75f, MIN(1.65f, horiz * 1.35f));
+        collision_result hit;
+        // Pass 1: upward/level world ramp surface (up to Halo 3's 50 deg Spartan slope, cos(50)=0.643).
+        if (horiz > .05f) {
+            real_point3d top = {to.x, to.y, from.z + max_rise + .18f};
+            real_vector3d down = {0, 0, -(max_rise + .30f)};
+            if (collision_test_vector(k_biped_ground_collision_flags, false, &top, &down, unit, ignore, NONE, &hit) &&
+                hit.object_index == NONE && hit.fraction > .01f && hit.plane.n.k >= .60f &&
+                hit.point.z - from.z <= max_rise) {
+                bot_point cand = {to.x, to.y, hit.point.z};
+                if (body_clear(from, cand)) {
+                    to.z = cand.z;
+                    return true;
+                }
+            }
+        }
+        // Pass 2: level/downhill ground (avoids hitting overhead ceilings/balconies on flat corridors).
+        real_point3d top = {to.x, to.y, from.z + .45f};
+        real_vector3d down = {0, 0, -(.45f + max_drop)};
+        if (!collision_test_vector(k_biped_ground_collision_flags, false, &top, &down, unit, ignore, NONE, &hit) ||
+            hit.fraction <= .02f || hit.plane.n.k < .60f)
+            return false;
+        to.z = hit.point.z;
+        if (to.z - from.z > max_rise || from.z - to.z > max_drop)
+            return false;
+        return body_clear(from, to);
     }
 };
 
@@ -4829,8 +4891,25 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
                 if (!(active_bots & (1u << i)))
                     continue;
                 const auto &ally = brains[i];
-                if (ally.invitee == me.unit_index && ally.stats.team == s.team &&
-                    bot_get_object_datum(ally.stats.vehicle) && distance(here, ally.stats.position) < 22.f) {
+                if (ally.invitee == NONE || ally.stats.team != s.team || !bot_get_object_datum(ally.stats.vehicle) ||
+                    distance(here, ally.stats.position) >= 22.f)
+                    continue;
+                bool invited = ally.invitee == me.unit_index;
+                if (!invited && ally.invite_since != NONE && tick - ally.invite_since >= 15 &&
+                    distance(here, ally.stats.position) < 14.f) {
+                    // If the driver has been honking at an unresponsive teammate (e.g. AFK human) for 0.5s,
+                    // step in and man the turret instead of leaving the Warthog uncrewed.
+                    const auto *inv_obj = bot_get_object_datum(ally.invitee);
+                    if (inv_obj) {
+                        float vx = ally.stats.position.x - inv_obj->position.x;
+                        float vy = ally.stats.position.y - inv_obj->position.y;
+                        float vd = sqrtf(vx * vx + vy * vy) + 0.001f;
+                        float closing = (inv_obj->linear_velocity.i * vx + inv_obj->linear_velocity.j * vy) / vd;
+                        if (closing < 0.35f)
+                            invited = true;
+                    }
+                }
+                if (invited) {
                     best_seat(ally.stats.vehicle, me, here, pickup, b.seat_marker, b.interest,
                               b.desired_seat, b.entry_attempt, carrying, b.approaching_transport);
                     if (b.interest != NONE) {
@@ -5409,9 +5488,18 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
                     float ca = cosf(angle), sa = sinf(angle);
                     bot_point near_pt = {here.x + 0.85f * ca, here.y + 0.85f * sa, here.z};
                     bot_point far_pt = {here.x + 1.65f * ca, here.y + 1.65f * sa, here.z};
-                    bool near_ok = campaign || esc_floor.supported(near_pt, 3.0f);
-                    bool far_ok = campaign || (near_ok && esc_floor.supported(far_pt, 4.0f));
-                    bot_point end = {eye.x + (campaign ? 2.4f : 3.0f) * ca, eye.y + (campaign ? 2.4f : 3.0f) * sa, eye.z};
+                    float near_z = here.z, far_z = here.z;
+                    bool near_ok = campaign || esc_floor.supported_step(here, near_pt, 3.0f, &near_z);
+                    bool far_ok =
+                        campaign || (near_ok && esc_floor.supported_step({near_pt.x, near_pt.y, near_z}, far_pt, 4.0f, &far_z));
+                    const float ray_dist = campaign ? 2.4f : 3.0f;
+                    float slope_dz = 0.f;
+                    if (!campaign && near_ok) {
+                        slope_dz = far_ok ? (far_z - here.z) * (ray_dist / 1.65f)
+                                          : (near_z - here.z) * (ray_dist / 0.85f);
+                        slope_dz = h3bots::limit(slope_dz, 2.2f);
+                    }
+                    bot_point end = {eye.x + ray_dist * ca, eye.y + ray_dist * sa, eye.z + slope_dz};
                     float clear = clearance(eye, end, me.unit_index);
                     if (far_ok && clear > best) {
                         best = clear;
@@ -5882,9 +5970,19 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
                 }
             }
         }
-        // 2. Doorway teammate pass-around ("excuse me"): step slightly right if an ally blocks directly ahead.
-        if (tm_self && tm_self->teammate_blocking_ahead(s.slot, here, heading))
-            a.move.y = h3bots::limit(a.move.y - .55f, 1.f);
+        // 2. Doorway teammate pass-around ("excuse me"): step toward the clear side if an ally blocks directly ahead
+        //    (never grind sideways into a narrow ramp railing!).
+        if (tm_self && tm_self->teammate_blocking_ahead(s.slot, here, heading)) {
+            bot_point w0 = {here.x, here.y, here.z + .35f};
+            float ry = b.yaw - 1.5707963f;
+            float ly = b.yaw + 1.5707963f;
+            float cr = clearance(w0, {w0.x + .65f * cosf(ry), w0.y + .65f * sinf(ry), w0.z}, me.unit_index);
+            float cl = clearance(w0, {w0.x + .65f * cosf(ly), w0.y + .65f * sinf(ly), w0.z}, me.unit_index);
+            if (cr >= .85f)
+                a.move.y = h3bots::limit(a.move.y - .55f, 1.f);
+            else if (cl >= .85f)
+                a.move.y = h3bots::limit(a.move.y + .55f, 1.f);
+        }
         // 3. Halo 3 crouch-jump tuck: tuck legs after takeoff through apex on jump links for clean ledge clearance.
         if (b.link == 2) {
             const int lt = tick - b.link_tick;
@@ -5983,7 +6081,7 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
         // Universal ledge/void safety guard (both Campaign & MP) applied AFTER strafing, spacing,
         // kiting, finisher, and stuck-escape so bots never walk, strafe, or hop off Guardian/Construct
         // cliffs or railings into bottomless voids.
-        WalkTerrain floor = {me.unit_index, NONE};
+        WalkTerrain floor = {me.unit_index, b.interest};
         float movement = b.yaw + atan2f(a.move.y, a.move.x);
         float cm = cosf(movement), sm = sinf(movement);
         if (campaign) {
@@ -6010,15 +6108,17 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
         } else {
             bot_point near_pt = {here.x + .75f * cm, here.y + .75f * sm, here.z};
             bot_point far_pt = {here.x + 1.45f * cm, here.y + 1.45f * sm, here.z};
-            bot_point chest = {here.x, here.y, here.z + .50f};
-            bot_point lookahead = {near_pt.x, near_pt.y, near_pt.z + .50f};
-            // Stricter drop threshold when strafing/backpedaling in combat; deeper drop check for void cliffs.
+            // Stricter drop threshold when strafing/backpedaling in combat; avoid deep drops onto cliff bevels.
             const bool lateral_or_back = fight && (a.move.x < .15f || fabsf(a.move.y) > .25f);
-            const float near_drop = lateral_or_back ? 3.2f : 5.0f;
-            const float far_drop = lateral_or_back ? 3.8f : 5.8f;
+            const float near_drop = lateral_or_back ? 2.2f : 2.8f;
+            const float far_drop = lateral_or_back ? 2.6f : 3.4f;
+            float near_z = here.z, far_z = here.z;
+            const bool near_safe = floor.supported_step(here, near_pt, near_drop, &near_z);
+            const bool far_safe =
+                near_safe && floor.supported_step({near_pt.x, near_pt.y, near_z}, far_pt, far_drop, &far_z);
+            bot_point chest = {here.x, here.y, here.z + .50f};
+            bot_point lookahead = {near_pt.x, near_pt.y, (near_safe ? near_z : here.z) + .50f};
             const bool wall_blocking = clearance(chest, lookahead, me.unit_index) <= .96f;
-            const bool near_safe = floor.supported(near_pt, near_drop);
-            const bool far_safe = near_safe && floor.supported(far_pt, far_drop);
             if (!wall_blocking && (!near_safe || !far_safe)) {
                 a.move = {};
                 jump = false;
@@ -6031,7 +6131,9 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
                     float ca = cosf(angle), sa = sinf(angle);
                     bot_point e1 = {here.x + .75f * ca, here.y + .75f * sa, here.z};
                     bot_point e2 = {here.x + 1.45f * ca, here.y + 1.45f * sa, here.z};
-                    if (floor.supported(e1, 2.2f) && floor.supported(e2, 3.5f)) {
+                    float z1 = here.z;
+                    if (floor.supported_step(here, e1, 2.2f, &z1) &&
+                        floor.supported_step({e1.x, e1.y, z1}, e2, 3.5f)) {
                         a.move.x = .78f * cosf(angle - b.yaw);
                         a.move.y = .78f * sinf(angle - b.yaw);
                         break;
@@ -6039,8 +6141,8 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
                 }
             } else if (jump) {
                 // Never trigger an optional combat/traversal hop if the ballistic landing ahead goes off a ledge!
-                bot_point hop_far = {here.x + 2.25f * cm, here.y + 2.25f * sm, here.z};
-                if (!floor.supported(hop_far, 4.5f))
+                bot_point hop_far = {here.x + 2.25f * cm, here.y + 2.25f * sm, far_z};
+                if (!floor.supported_step({far_pt.x, far_pt.y, far_z}, hop_far, 4.5f))
                     jump = false;
             }
         }
@@ -6110,8 +6212,11 @@ void think(Brain &b, long player_index, player_datum &me, unit_datum &unit, play
         h3bots::clear_shot(eye, enemy.feet, me.unit_index, enemy.unit, NONE)) {
         WalkTerrain rj_floor = {me.unit_index, NONE};
         float rj_move = (a.move.x != 0.f || a.move.y != 0.f) ? (b.yaw + atan2f(a.move.y, a.move.x)) : b.yaw;
+        bot_point rj_mid = {here.x + 1.0f * cosf(rj_move), here.y + 1.0f * sinf(rj_move), here.z};
         bot_point rj_land = {here.x + 2.0f * cosf(rj_move), here.y + 2.0f * sinf(rj_move), here.z};
-        if (rj_floor.supported(rj_land, 4.0f))
+        float rj_mid_z = here.z;
+        if (rj_floor.supported_step(here, rj_mid, 3.0f, &rj_mid_z) &&
+            rj_floor.supported_step({rj_mid.x, rj_mid.y, rj_mid_z}, rj_land, 4.0f))
             jump = true;
     }
     // MLG Radar-Crouch Ambush: drop off enemy 25m radar around tight corners with Shotgun/Sword/Hammer!

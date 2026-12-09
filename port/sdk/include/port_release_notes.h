@@ -3,7 +3,7 @@
 // or 0 to suppress).
 #pragma once
 
-#define PORT_RELEASE_VERSION "v0.11.1"
+#define PORT_RELEASE_VERSION "v0.11.2"
 #define PORT_RELEASE_MOTD_HEADER "HALO 3 UPDATED"
 #define PORT_RELEASE_MOTD_SUBTITLE "TITLE UPDATE " PORT_RELEASE_VERSION
 
@@ -13,8 +13,6 @@ typedef struct {
 } port_release_note_item;
 
 static const port_release_note_item k_port_release_notes[] = {
-    { "Menu Mouse Fix",
-      "Fixed mouse hover, clicking, and scrolling in menus on Windows and Linux." },
-    { "Older Android Support",
-      "Added Vulkan 1.1 support so more Android devices can run Halo 3." },
+    { "Bot Ramp Navigation",
+      "Fixed bots getting stuck on steep ramps on Guardian and other maps." },
 };
