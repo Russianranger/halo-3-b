@@ -1,0 +1,24 @@
+#ifndef CAMERA_EDITOR_DIRECTOR_H
+#define CAMERA_EDITOR_DIRECTOR_H
+
+#include "camera/debug_director_internals.h"
+
+class c_editor_director : public c_director
+{
+public:
+    c_editor_director() {}
+    c_editor_director(long user_index);
+    virtual e_director_mode get_type() const { return _director_mode_editor; }
+    virtual void update(float);
+    virtual bool should_draw_hud() const { return false; }
+    virtual bool should_draw_hud_saved_film() const { return false; }
+    virtual void handle_deleted_object(long object_index);
+    long m_unit_focus;
+    bool m_scripted;
+    bool m_use_roll;
+};
+
+static_assert(sizeof(void *) != 4 || ((offsetof(c_editor_director, m_unit_focus) == 0x14c)),
+              "editor_director_focus_offset");
+
+#endif // CAMERA_EDITOR_DIRECTOR_H

@@ -8,6 +8,19 @@
 // on unexpected runtime enum values (e.g. motor_system_biped.cpp _mode_none during Scarab combat).
 #ifdef __clang__
 #define __assume(x) ((void)0)
+#ifdef __cplusplus
+extern "C" void _ReadWriteBarrier(void);
+#else
+void _ReadWriteBarrier(void);
+#endif
+#endif
+
+#if !defined(__cplusplus) && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 202311L) && !defined(static_assert)
+#define static_assert _Static_assert
+#endif
+
+#ifndef offsetof
+#define offsetof(s, m) __builtin_offsetof(s, m)
 #endif
 
 #endif

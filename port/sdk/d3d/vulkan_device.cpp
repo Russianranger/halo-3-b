@@ -13295,7 +13295,14 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
     } else {
         display = 0;
     }
+#ifdef HALO3_TEST_IPC
+    const bool dump = g_dump_directory != 0 && g_presented % g_dump_every == 0;
+    const bool requested = h3_ipc_capture_pending();
+    const bool capture = display && (dump || requested);
+    const void *captured_pixels = nullptr;
+#else
     const bool capture = g_dump_directory != 0 && display != 0 && g_presented % g_dump_every == 0;
+#endif
     if (capture)
         gpu_cmd_readback(g_gpu, display);
     bool acquired = false;
@@ -13374,10 +13381,20 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
                 }
                 g_last_width = info.width;
                 g_last_height = info.height;
+#ifdef HALO3_TEST_IPC
+                captured_pixels = g_last_frame;
+                if (dump)
+                    dump_frame(g_last_frame, info.width, info.height);
+#else
                 dump_frame(g_last_frame, info.width, info.height);
+#endif
             }
         }
     }
+#ifdef HALO3_TEST_IPC
+    if (requested)
+        h3_ipc_capture_complete(captured_pixels, g_last_width, g_last_height, g_presented + 1);
+#endif
     if (g_resolve_dump_count != 0)
         write_resolve_dumps(g_presented);
     g_resolve_dump_index = 0;

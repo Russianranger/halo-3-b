@@ -204,8 +204,8 @@ fi
         || { tail -40 "$bdir/configure.log"; exit 1; }
       echo "==> ninja (linux x86_64, $build_type, -j$jobs)"
       JOBS="$jobs" ninja -C "$bdir" -j "$jobs" "$@"
-      echo "==> probe64 (0-stub playable x86_64 Linux binary)"
-      JOBS="$jobs" PROBE64_JOBS="$jobs" PROBE64_BUILD="$bdir" PROBE64_OUT="$odir" bash /src/port/probe/probe64.sh
+      echo "==> link_linux (0-stub playable x86_64 Linux binary)"
+      JOBS="$jobs" PROBE64_JOBS="$jobs" PROBE64_BUILD="$bdir" PROBE64_OUT="$odir" bash /src/port/app/link_linux.sh
     }
 
     configure_and_build_windows() {
@@ -225,9 +225,9 @@ fi
         || { tail -40 "$bdir/configure.log"; exit 1; }
       echo "==> ninja (windows x86_64, $build_type, -j$jobs)"
       JOBS="$jobs" ninja -C "$bdir" -j "$jobs" "$@"
-      echo "==> winprobe (0-stub playable 64-bit Windows binary, debug=$dbg)"
+      echo "==> link_windows (0-stub playable 64-bit Windows binary, debug=$dbg)"
       JOBS="$jobs" WINPROBE_JOBS="$jobs" WINPROBE_BUILD="$bdir" WINPROBE_OUT="$odir" WINPROBE_DEBUG="$dbg" WINPROBE_RES="$res_file" \
-        bash /src/port/probe/winprobe.sh
+        bash /src/port/app/link_windows.sh
     }
 
     stage_pipeline_keys() {

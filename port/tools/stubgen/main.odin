@@ -188,8 +188,17 @@ main :: proc() {
 		if cols[4] not_in va_of do va_of[cols[4]] = va
 		if bits := strings.trim_prefix(cols[4], "__real@"); bits != cols[4] && (len(bits) == 8 || len(bits) == 16) do real_at[va] = bits
 	}
-	repo := strings.trim_suffix(os.args[4], "/metadata/matching/data-owners.tsv")
-	for unit in list_units(strings.concatenate({repo, "/tu"})) {
+	repo := strings.trim_suffix(os.args[4], "/port/build/symbols/data-owners.tsv")
+	for line, i in read_lines(strings.concatenate({repo, "/port/build/symbols/tu-addresses.tsv"})) {
+		if i == 0 do continue
+		cols := strings.split(line, "\t")
+		if len(cols) < 2 do continue
+		va, ok := strconv.parse_u64(strings.trim_prefix(cols[0], "0x"), 16)
+		if !ok do continue
+		if va < IMAGE_BASE do va += IMAGE_BASE
+		if cols[1] not_in va_of do va_of[cols[1]] = va
+	}
+	for unit in list_units(strings.concatenate({repo, "/source"})) {
 		text, err := os.read_entire_file(unit, context.allocator)
 		if err != nil do continue
 		for line in strings.split_lines(string(text)) {

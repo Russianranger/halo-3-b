@@ -1,11 +1,11 @@
-# Host build of the game source (tu/ and include/) for PC, against the Xbox SDK API that port/sdk implements.
+# Host build of the game source (source/ and third_party/) for PC, against the Xbox SDK API that port/sdk implements.
 #
 #   cmake -S port/build -B build-pc/windows -G Ninja --toolchain port/build/toolchains/x86_64-windows-msvc.cmake
 #   cmake -S port/build -B build-pc/linux   -G Ninja --toolchain port/build/toolchains/x86_64-linux-gnu.cmake
 #   cmake -S port/build -B build-pc/android -G Ninja --toolchain port/build/toolchains/aarch64-linux-android.cmake
 #   ninja -C build-pc/windows -k 0
 #
-# Stage 1: every unit in tu/ compiles directly against include/; the SDK is declared by the port's clean-room headers
+# Stage 1: every unit in source/ and third_party/ compiles directly; the SDK is declared by the port's clean-room headers
 # (port/sdk/xbox-api/include: no XDK on the build machine), with port/sdk overrides ahead of them.
 # -DHALO3_XDK_HEADERS=ON compiles against an XDK install (XDK_DIR) instead, only to A/B the objects.
 cmake_minimum_required(VERSION 3.24)
@@ -94,7 +94,15 @@ set(halo3_defines _M_PPC=1 _M_PPCBE _XBOX XBOX NDEBUG _WIN32 _Complex=_cplx_arg 
 set(halo3_flags
     -fms-extensions -fms-compatibility -fms-compatibility-version=14 -fno-builtin -nobuiltininc
     -U_M_X64 -U_M_AMD64 -U_M_IX86 -U__x86_64__ -U__i386__ -U_X86_ -U__SSE__ -U__SSE2__ -U__MMX__
-    -Wno-everything -ferror-limit=0 -fno-caret-diagnostics -fdiagnostics-show-option
+    -Wno-everything
+    -Werror=return-type -Wno-return-type-c-linkage
+    -Werror=implicit-function-declaration -Werror=int-conversion -Werror=incompatible-pointer-types
+    -Werror=uninitialized -Wno-sometimes-uninitialized -Werror=array-bounds
+    -Werror=sizeof-pointer-memaccess -Werror=memset-transposed-args -Werror=sizeof-pointer-div
+    -Werror=sizeof-array-div -Werror=bool-operation -Werror=logical-not-parentheses
+    -Werror=tautological-overlap-compare -Werror=delete-incomplete -Werror=infinite-recursion
+    -Werror=return-stack-address -Werror=dangling-else -Werror=format
+    -ferror-limit=0 -fno-caret-diagnostics -fdiagnostics-show-option
     # No unit uses dynamic_cast, typeid, try or catch, and the retail build has no C++ exceptions. Without them
     # the MS ABI also needs no "largest" COMDATs (vftables with RTTI) or EH funclets, which ELF cannot express.
     -fno-rtti -fno-exceptions
@@ -112,7 +120,7 @@ if(HALO3_PORT_TARGET STREQUAL "android")
   set(halo3_game_triple aarch64-pc-windows-msvc-elf)
   # Uncapped simulation measures frame deltas with QPC. Exclude time spent in
   # the background from that clock while host I/O and GPU deadlines keep ticking.
-  set_property(SOURCE "${HALO3_REPO}/tu/blamlibxbox/main_time.cpp" APPEND PROPERTY
+  set_property(SOURCE "${HALO3_REPO}/source/main/main_time.cpp" APPEND PROPERTY
     COMPILE_DEFINITIONS QueryPerformanceCounter=port_android_frame_counter)
   find_program(HALO3_ANDROID_GAME_CLANG NAMES clang-22 clang NO_CMAKE_FIND_ROOT_PATH REQUIRED)
   set(halo3_abi_check "${CMAKE_CURRENT_BINARY_DIR}/android-game-abi.cpp")
@@ -155,67 +163,54 @@ if(HALO3_PORT_TARGET STREQUAL "linux")
 endif()
 
 # Search order: port overrides, the game's headers, case forwarders (and the base for the XDK-relative
-# <../../Source/crt/intrin.h>), decompiler types, then the SDK headers.
+# <../../Source/crt/intrin.h>), then the SDK headers.
 set(halo3_includes
     "${HALO3_PORT}/sdk/include"
-    "${HALO3_REPO}/include")
+    "${HALO3_REPO}/source"
+    "${HALO3_REPO}/third_party"
+    "${HALO3_REPO}/third_party/havok"
+    "${HALO3_REPO}/third_party/xdk"
+    "${HALO3_REPO}")
 set(halo3_system_includes
     "${HALO3_PORT}/sdk/xdk-compat/include/xbox"
-    "${HALO3_REPO}/metadata/judge-inputs"
     "${halo3_sdk_headers}")
 
 if(HALO3_PORT_ARCH MATCHES "^(x86_64|aarch64)$")
   list(APPEND halo3_defines HALO3_BOTS_ENABLED=1)
 endif()
-file(GLOB_RECURSE halo3_units RELATIVE "${HALO3_REPO}" CONFIGURE_DEPENDS "${HALO3_REPO}/tu/*.cpp")
+file(GLOB_RECURSE halo3_units RELATIVE "${HALO3_REPO}" CONFIGURE_DEPENDS
+     "${HALO3_REPO}/source/*.cpp"
+     "${HALO3_REPO}/third_party/bink/*.cpp"
+     "${HALO3_REPO}/third_party/havok/*.cpp"
+     "${HALO3_REPO}/third_party/xdk/*.cpp"
+     "${HALO3_REPO}/third_party/zlib/*.cpp")
 list(SORT halo3_units)
-include("${HALO3_PORT}/build/bot-hooks.cmake")
+# Per-unit C language overrides for the 4 C translation units.
+set(halo3_c_units
+  "third_party/xdk/crt/sprintf.cpp"
+  "third_party/xdk/crt/strncpy_s.cpp"
+  "third_party/xdk/xapi/loader.cpp"
+  "third_party/zlib/adler32.cpp")
+
 set(halo3_sources)
 foreach(unit IN LISTS halo3_units)
   set(path "${HALO3_REPO}/${unit}")
-  file(STRINGS "${path}" unit_flags REGEX "^// @flags" LIMIT_COUNT 1)
-  if(HALO3_PORT_ARCH MATCHES "^(x86_64|aarch64)$" AND unit MATCHES "/(life_cycle_manager|network_session_membership|network_session_interface|network_session_parameters|network_session_host|simulation_watcher|simulation_world|player_control|damage|device_controls|game_state|players|multiplayer_game_hopper|gui_screen_pregame_lobby|gui_player_select_screen_widget|c_gui_text_widget)\\.cpp$")
-    bot_game_source("${unit}" "${path}" path)
-  endif()
   list(APPEND halo3_sources "${path}")
-  # Per-unit compiler flags from the unit's `// @flags` line: /TC compiles it as C, /J makes char unsigned.
-  if(unit_flags MATCHES " /TC( |$)")
+  if(unit IN_LIST halo3_c_units)
     set_source_files_properties("${path}" PROPERTIES LANGUAGE C)
-  endif()
-  if(unit_flags MATCHES " /J( |$)")
-    set_property(SOURCE "${path}" APPEND PROPERTY COMPILE_OPTIONS -funsigned-char)
   endif()
 endforeach()
 list(LENGTH halo3_sources halo3_unit_count)
 message(STATUS "halo3: ${halo3_unit_count} units, target ${HALO3_PORT_TARGET}")
 
-# The game's inline functions other units call (cross-unit-inline.txt): kept out of line in their defining unit, so an
-# optimized build still emits the copy the other units link to. A response file (written here, at configure time) keeps
-# the MS-mangled names away from the shell; every unit depends on it.
-file(STRINGS "${HALO3_PORT}/build/cross-unit-inline.txt" halo3_cross_unit_inline REGEX "^[^#]")
-set(halo3_cross_unit_inline_rsp "${CMAKE_BINARY_DIR}/cross-unit-inline.rsp")
-set(halo3_rsp_text "")
-foreach(name IN LISTS halo3_cross_unit_inline)
-  string(APPEND halo3_rsp_text "-mllvm \"-force-attribute=${name}:noinline\"\n")
-endforeach()
-file(WRITE "${halo3_cross_unit_inline_rsp}.new" "${halo3_rsp_text}")
-configure_file("${halo3_cross_unit_inline_rsp}.new" "${halo3_cross_unit_inline_rsp}" COPYONLY) # rewritten only when it changes
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${HALO3_PORT}/build/cross-unit-inline.txt")
-if(halo3_cross_unit_inline)
-  list(APPEND halo3_flags "@${halo3_cross_unit_inline_rsp}")
-endif()
-
 if(HALO3_PORT_ARCH STREQUAL "x86_64")
-  set_property(SOURCE "${HALO3_REPO}/tu/blamlibxbox/main_game.cpp" APPEND PROPERTY COMPILE_OPTIONS
+  set_property(SOURCE "${HALO3_REPO}/source/main/main_game.cpp" APPEND PROPERTY COMPILE_OPTIONS
                -include "${HALO3_PORT}/sdk/bots/map_hook.h")
-  set_property(SOURCE "${CMAKE_BINARY_DIR}/bot-sources/tu/blamlibxbox/players.cpp" APPEND PROPERTY COMPILE_OPTIONS
+  set_property(SOURCE "${HALO3_REPO}/source/game/players.cpp" APPEND PROPERTY COMPILE_OPTIONS
                -include "${HALO3_PORT}/sdk/bots/activation_hook.h")
 endif()
 
 add_library(halo3_game OBJECT ${halo3_sources})
-if(halo3_cross_unit_inline)
-  set_source_files_properties(${halo3_sources} PROPERTIES OBJECT_DEPENDS "${halo3_cross_unit_inline_rsp}")
-endif()
 target_compile_definitions(halo3_game PRIVATE ${halo3_defines})
 target_compile_options(halo3_game PRIVATE ${halo3_flags})
 target_include_directories(halo3_game PRIVATE ${halo3_includes})
@@ -336,7 +331,7 @@ if(HALO3_PORT_ARCH MATCHES "^(x86_64|aarch64)$")
   target_compile_definitions(halo3_gpu PRIVATE HALO3_64BIT=1)
 endif()
 target_compile_options(halo3_gpu PRIVATE -fno-exceptions -fno-rtti -fno-threadsafe-statics -include "${HALO3_PORT}/sdk/runtime/port_abi.h")
-target_include_directories(halo3_gpu PRIVATE "${HALO3_REPO}/include")
+target_include_directories(halo3_gpu PRIVATE "${HALO3_REPO}/third_party")
 if(HALO3_PORT_TARGET STREQUAL "linux")
   # Called from the game's MS-ABI code, whose stack is only 4-byte aligned (see halo3_runtime).
   target_compile_options(halo3_gpu PRIVATE -mstackrealign)
@@ -357,16 +352,16 @@ target_include_directories(halo3_sdk PRIVATE ${halo3_includes})
 target_include_directories(halo3_sdk SYSTEM PRIVATE ${halo3_system_includes})
 
 if(HALO3_PORT_TARGET MATCHES "^(android|macos)$")
-  # Desktop probe builds supply these title-side hooks separately from stage 1.
+  # Desktop builds supply these title-side hooks separately from stage 1.
   foreach(extra IN ITEMS achievements_exit_flush bot_lobby campaign_bot guide_ingame_ui guide_menu high_hz_interpolation
       invite_lobby mp_bots start_menu_pc_settings ui_mouse)
-    target_sources(halo3_sdk PRIVATE "${HALO3_PORT}/probe/extra/${extra}.cpp")
+    target_sources(halo3_sdk PRIVATE "${HALO3_PORT}/app/features/${extra}.cpp")
   endforeach()
-  target_sources(halo3_sdk PRIVATE "${HALO3_PORT}/probe/android_title.cpp")
+  target_sources(halo3_sdk PRIVATE "${HALO3_PORT}/app/android_title.cpp")
   target_compile_definitions(halo3_sdk PRIVATE HALO3_NO_AUTO_HOPPER=1)
   target_compile_options(halo3_sdk PRIVATE -iquote "${HALO3_PORT}/sdk")
   # Host-ABI Detour navmesh runtime behind the PORT_MS_ABI C boundary (bot_nav_*).
-  file(GLOB halo3_detour_sources CONFIGURE_DEPENDS "${HALO3_PORT}/third_party/recastnavigation/Detour/Source/*.cpp")
+  file(GLOB halo3_detour_sources CONFIGURE_DEPENDS "${HALO3_REPO}/third_party/recastnavigation/Detour/Source/*.cpp")
   add_library(halo3_botnav OBJECT
     "${HALO3_PORT}/sdk/bots/navigation.cc"
     "${HALO3_PORT}/sdk/navmesh/navmesh.cpp"
@@ -375,16 +370,16 @@ if(HALO3_PORT_TARGET MATCHES "^(android|macos)$")
   target_compile_features(halo3_botnav PRIVATE cxx_std_17)
   target_compile_definitions(halo3_botnav PRIVATE H3NAV_BUILD=1)
   target_compile_options(halo3_botnav PRIVATE -fexceptions -fvisibility=hidden)
-  target_include_directories(halo3_botnav PRIVATE "${HALO3_PORT}/third_party/recastnavigation/Detour/Include")
+  target_include_directories(halo3_botnav PRIVATE "${HALO3_REPO}/third_party/recastnavigation/Detour/Include")
   if(CMAKE_BUILD_TYPE STREQUAL "Release" OR HALO3_RELEASE_BUILD)
     target_compile_definitions(halo3_sdk PRIVATE HALO3_RELEASE_BUILD=1)
   endif()
-  set(logo_source "${HALO3_PORT}/probe/extra/h3_hd_logo.cpp")
+  set(logo_source "${HALO3_PORT}/app/features/h3_hd_logo.cpp")
   set(logo_images "${CMAKE_CURRENT_BINARY_DIR}/h3_hd_logo.png" "${CMAKE_CURRENT_BINARY_DIR}/bungie_hd_logo.png")
   add_custom_command(OUTPUT ${logo_images}
-    COMMAND bash "${HALO3_PORT}/probe/render-menu-logos.sh" "${CMAKE_CURRENT_BINARY_DIR}"
-    DEPENDS "${HALO3_PORT}/probe/render-menu-logos.sh" "${HALO3_PORT}/probe/extra/halo-3-menu-press.svg"
-            "${HALO3_PORT}/probe/extra/bungie-halo-3-menu.svg" VERBATIM)
+    COMMAND bash "${HALO3_PORT}/app/render-menu-logos.sh" "${CMAKE_CURRENT_BINARY_DIR}"
+    DEPENDS "${HALO3_PORT}/app/render-menu-logos.sh" "${HALO3_PORT}/app/assets/halo-3-menu-press.svg"
+            "${HALO3_PORT}/app/assets/bungie-halo-3-menu.svg" VERBATIM)
   target_sources(halo3_sdk PRIVATE "${logo_source}")
   set_source_files_properties("${logo_source}" PROPERTIES OBJECT_DEPENDS "${logo_images}"
     COMPILE_OPTIONS "--embed-dir=${CMAKE_CURRENT_BINARY_DIR}")

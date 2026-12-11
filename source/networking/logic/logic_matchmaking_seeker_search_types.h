@@ -1,0 +1,21 @@
+#ifndef NETWORKING_LOGIC_LOGIC_MATCHMAKING_SEEKER_SEARCH_TYPES_H
+#define NETWORKING_LOGIC_LOGIC_MATCHMAKING_SEEKER_SEARCH_TYPES_H
+
+enum e_matchmaking_search_preference
+{
+    _matchmaking_search_preference_none
+};
+
+struct s_matchmaking_seeker_search_start_parameters
+{
+    e_matchmaking_search_preference search_preference;
+    bool flag_2_enabled;
+    bool force_desperation;
+    long initial_desperation_sessions_found_count;
+    long initial_desperation_session_search_count;
+};
+
+static_assert(sizeof(s_matchmaking_seeker_search_start_parameters) == 0x10,
+              "matchmaking_seeker_search_start_parameters_size");
+
+#endif // NETWORKING_LOGIC_LOGIC_MATCHMAKING_SEEKER_SEARCH_TYPES_H

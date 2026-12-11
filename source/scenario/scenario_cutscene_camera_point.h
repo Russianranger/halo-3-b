@@ -1,0 +1,22 @@
+#ifndef SCENARIO_SCENARIO_CUTSCENE_CAMERA_POINT_H
+#define SCENARIO_SCENARIO_CUTSCENE_CAMERA_POINT_H
+
+#include <stddef.h>
+#include "math/real_math_types.h"
+
+// Xbox 360 scenario camera-point record; the four bytes after name are unused.
+struct scenario_cutscene_camera_point
+{
+    short flags;
+    short type;
+    char name[32];
+    long pad24;
+    real_point3d position;
+    real_euler_angles3d orientation;
+};
+static_assert(sizeof(scenario_cutscene_camera_point) == 0x40, "scenario_camera_point_size");
+static_assert(offsetof(scenario_cutscene_camera_point, position) == 0x28, "scenario_camera_point_position_offset");
+static_assert(offsetof(scenario_cutscene_camera_point, orientation) == 0x34,
+              "scenario_camera_point_orientation_offset");
+
+#endif

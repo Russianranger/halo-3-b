@@ -53,7 +53,6 @@ void Close(BINKSND *sound);
 int Ready(BINKSND *sound);
 void MixBinVolumes(BINKSND *sound, unsigned int *bins, int *volumes, unsigned int count);
 
-// @address 0x11df2a8 g_bink_xaudio_voice_count
 extern "C" int g_bink_xaudio_voice_count = 0;
 
 namespace {
@@ -120,7 +119,6 @@ unsigned poll_position(BINKSND *sound)
 
 } // namespace
 
-// @address 0x7113b8 ?set_rate_volume_and_pan@@YAXPAUBINKSND@@@Z
 void set_rate_volume_and_pan(BINKSND *sound)
 {
     SNDCHANNEL *channel = &sound->channel;
@@ -160,7 +158,6 @@ void set_rate_volume_and_pan(BINKSND *sound)
     bink_xaudio_voice_set_output(voice, channels, volumes);
 }
 
-// @address 0x7116e0 ?Ready@@YAHPAUBINKSND@@@Z
 int Ready(BINKSND *sound)
 {
     SNDCHANNEL *channel = &sound->channel;
@@ -207,7 +204,6 @@ int Ready(BINKSND *sound)
     }
 }
 
-// @address 0x7118e8 ?start_streaming@@YAXPAUSNDCHANNEL@@@Z
 void start_streaming(SNDCHANNEL *channel)
 {
     BINKSND *sound = (BINKSND *)((char *)channel - offsetof(BINKSND, channel));
@@ -239,7 +235,6 @@ void start_streaming(SNDCHANNEL *channel)
     channel->start_time = RADTimerRead();
 }
 
-// @address 0x711b18 ?MixBinVolumes@@YAXPAUBINKSND@@PAIPAHI@Z
 void MixBinVolumes(BINKSND *sound, unsigned int *bins, int *volumes, unsigned int count)
 {
     if (count > 12)
@@ -255,7 +250,6 @@ void MixBinVolumes(BINKSND *sound, unsigned int *bins, int *volumes, unsigned in
     set_rate_volume_and_pan(sound);
 }
 
-// @address 0x711e88 ?Open@@YAHPAUBINKSND@@IHHIPAUBINK@@@Z
 int Open(BINKSND *sound, unsigned int frequency, int bits, int channels, unsigned int flags, BINK *bink)
 {
     (void)flags;

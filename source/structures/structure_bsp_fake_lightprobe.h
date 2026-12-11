@@ -1,0 +1,19 @@
+#ifndef STRUCTURES_STRUCTURE_BSP_FAKE_LIGHTPROBE_H
+#define STRUCTURES_STRUCTURE_BSP_FAKE_LIGHTPROBE_H
+
+#include <stddef.h>
+#include "objects/object_reference_types.h"
+
+// objects.cpp indexes this serialized block at a 92-byte stride and compares
+// the leading identifier. Preserve the unread lighting payload verbatim.
+struct s_structure_bsp_fake_lightprobe
+{
+    c_object_identifier object_identifier;
+    char lighting_payload[92 - 8];
+};
+
+static_assert(sizeof(s_structure_bsp_fake_lightprobe) == 92, "structure_bsp_fake_lightprobe_size");
+static_assert(offsetof(s_structure_bsp_fake_lightprobe, object_identifier) == 0,
+              "structure_bsp_fake_lightprobe_identifier_offset");
+
+#endif

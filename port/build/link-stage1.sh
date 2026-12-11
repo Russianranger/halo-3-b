@@ -45,7 +45,7 @@ stubgen=$build/tools/stubgen
       { print }' "$port/build/sdk-replaced-units.txt" - \
   | sort > "$out/objects.txt"
 echo "link-stage1: $(wc -l < "$out/objects.txt") objects ($target/$arch;" \
-  "$(grep -c '^tu/' "$port/build/sdk-replaced-units.txt") SDK units replaced by the port left out)"
+  "$(grep -cE '^[^#[:space:]]' "$port/build/sdk-replaced-units.txt") SDK units replaced by the port left out)"
 
 opt_level=2
 if grep -q '^CMAKE_BUILD_TYPE:STRING=Release$' "$build/CMakeCache.txt" 2>/dev/null; then
@@ -198,7 +198,7 @@ linux|android)
       local output=$1; shift
       "$stub_compiler" --target="$stub_target" "${stub_args[@]}" -shared -static-libstdc++ -o "$output" \
         @"$objects" "$@" -landroid -llog -laaudio -lz -lm -ldl \
-        -Wl,--no-undefined,--allow-multiple-definition,--no-dependent-libraries,-soname,libhalo3.so \
+        -Wl,--no-undefined,--no-dependent-libraries,-soname,libhalo3.so \
         -Wl,-z,max-page-size=16384,--build-id=sha1,--version-script="$out/hide.ver"
     }
   else
@@ -208,7 +208,7 @@ linux|android)
     local pie=-no-pie
     [[ $arch != x86_64 ]] || pie=-pie
     clang --target="$stub_target" -fuse-ld=lld "$pie" -o "$output" @"$objects" "$@" -lpthread -lm -ldl \
-      -Wl,--allow-multiple-definition,--no-dependent-libraries,--wrap=main \
+      -Wl,--no-dependent-libraries,--wrap=main \
       "${lto_link_flags[@]}" -Wl,--version-script="$out/hide.ver"
     }
     exe=$build/halo3
@@ -260,7 +260,7 @@ if [ "$target" = linux ] || [ "$target" = android ]; then
 fi
 # The first stubgen run lists the stubs (stubs.tsv); datagen surveys the data among them in the retail image, so a
 # datum is judged by the name this tree gives it; the second run poisons the data with retail values.
-owners=$port/../metadata/matching/data-owners.tsv
+owners=$port/build/symbols/data-owners.tsv
 "$stubgen" "$format" "$out/undefined.txt" "$out/relocs.txt" "$owners" "$out/defined.txt" "$out/aliases.ld" "$out/stubs.tsv" \
   > /dev/null 2> "$out/stubgen-list.log"
 awk -F'\t' '$1 == "data" { print $2 }' "$out/stubs.tsv" > "$out/data-stubs.txt"

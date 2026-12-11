@@ -64,14 +64,23 @@ main :: proc() {
 		if rva not_in name_at^ do name_at^[rva] = name
 		append(starts, rva)
 	}
-	for line, i in read_lines(strings.concatenate({repo, "/metadata/matching/data-owners.tsv"})) {
+	for line, i in read_lines(strings.concatenate({repo, "/port/build/symbols/data-owners.tsv"})) {
 		if i == 0 do continue
 		cols := strings.split(line, "\t")
 		if len(cols) < 7 || cols[5] != "0" do continue
 		va, ok := strconv.parse_u64(strings.trim_prefix(cols[0], "0x"), 16)
 		if ok && va >= IMAGE_BASE do add(&rva_of, &name_at, &starts, cols[4], u32(va - IMAGE_BASE))
 	}
-	units := list_units(strings.concatenate({repo, "/tu"}))
+	for line, i in read_lines(strings.concatenate({repo, "/port/build/symbols/tu-addresses.tsv"})) {
+		if i == 0 do continue
+		cols := strings.split(line, "\t")
+		if len(cols) < 2 do continue
+		rva, ok := strconv.parse_u64(strings.trim_prefix(cols[0], "0x"), 16)
+		if !ok do continue
+		if rva >= IMAGE_BASE do rva -= IMAGE_BASE
+		add(&rva_of, &name_at, &starts, cols[1], u32(rva))
+	}
+	units := list_units(strings.concatenate({repo, "/source"}))
 	for unit in units {
 		data, rerr := os.read_entire_file(unit, context.allocator)
 		if rerr != nil do continue
@@ -289,6 +298,15 @@ functions_survey :: proc(names_path, judge, retail_names_path, repo: string) {
 			for alias in strings.fields(strings.join(strings.split(cols[10], ","), " ")) do if alias not_in folded_rva do folded_rva[alias] = cols[0]
 		}
 	}
+	for line, i in read_lines(strings.concatenate({repo, "/port/build/symbols/tu-addresses.tsv"})) {
+		if i == 0 do continue
+		cols := strings.split(line, "\t")
+		if len(cols) < 2 do continue
+		rva, ok := strconv.parse_u64(strings.trim_prefix(cols[0], "0x"), 16)
+		if !ok do continue
+		if rva >= IMAGE_BASE do rva -= IMAGE_BASE
+		if cols[1] not_in rva_of do rva_of[cols[1]] = fmt.aprintf("0x%x", rva)
+	}
 	for unit in list_units(strings.concatenate({repo, "/tu"})) {
 		data, err := os.read_entire_file(unit, context.allocator)
 		if err != nil do continue
@@ -304,7 +322,7 @@ functions_survey :: proc(names_path, judge, retail_names_path, repo: string) {
 		}
 	}
 	library := make(map[string][2]string) // rva -> state, object
-	for line, i in read_lines(strings.concatenate({repo, "/metadata/matching/library-functions.tsv"})) {
+	for line, i in read_lines(strings.concatenate({repo, "/port/build/symbols/library-functions.tsv"})) {
 		cols := strings.split(line, "\t")
 		if i > 0 && len(cols) >= 3 do library[cols[0]] = {cols[1], cols[2]}
 	}

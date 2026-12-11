@@ -1,0 +1,3115 @@
+#ifdef HALO3_BOTS_ENABLED
+#include "port/sdk/bots/session.h"
+#endif
+#include "game/map_variant.h"
+#include "interface/gui_game_mode_types.h"
+#include "networking/delivery/network_channel_state_types.h"
+#include "networking/network_observer_owner_types.h"
+#include "game/game_options.h"
+#include "memory/static_arrays.h"
+#include "networking/session/network_game_simulation_protocol_types.h"
+#include <string.h>
+#include "networking/session/network_session_parameter_callbacks.h"
+#include "cseries/cseries_types.h"
+#include <ppcintrinsics.h>
+#include <math.h>
+#include <stdlib.h>
+#include "networking/session/network_managed_session.h"
+#include "simulation/simulation.h"
+#include "networking/session/network_session_membership.h"
+#include "memory/crc.h"
+#include "game/game_variant.h"
+#include "networking/messages/network_message_type_collection.h"
+#include "networking/session/network_session_parameter_session_types.h"
+#include "networking/session/network_session_parameter_matchmaking_types.h"
+#include "networking/session/network_session_parameter_game_start_status_types.h"
+#include "networking/session/network_session_parameter_initial_participants_types.h"
+#include "memory/sliding_window.h"
+#include "networking/transport/transport_security_types.h"
+#include "networking/logic/network_game_privacy_types.h"
+#include "networking/observer_state_types.h"
+#include "networking/session/network_session_parameters_base.h"
+#include "networking/delivery/network_channel.h"
+#include "networking/session/network_session_parameter_observer.h"
+class c_network_session_parameters;
+#include "networking/session/network_session.h"
+#include "networking/session/network_session_parameters_chunked_types.h"
+#include "networking/session/network_session_parameter_variant_types.h"
+struct s_matchmaking_single_tip
+{
+    char tip_text[256];
+};
+#include "networking/session/network_session_remote_join_types.h"
+#include "saved_games/saved_film_description.h"
+#include "networking/session/network_session_parameter_payload_types.h"
+#include "networking/session/network_session_parameters_generic.h"
+#include "memory/bitstream.h"
+#include "networking/session/network_session_parameters_chunked.h"
+#include "networking/session/network_session_parameter_game_types.h"
+#include "networking/session/network_session_parameter_variants.h"
+#include "networking/session/network_session_parameter_change_request_source.h"
+#include "networking/messages/network_messages_session_parameters.h"
+#include "networking/session/network_session_parameters.h"
+#include "networking/session/network_session_parameter_payload_callbacks.h"
+#include "networking/session/network_session_parameter_type_collection.h"
+struct s_parameter_update
+{
+    void *data;
+};
+#include "game/game.h"
+#include "game/game_options_encoding.h"
+#include "game/game_engine_variant.h"
+#include "scenario/scenario_map_variant.h"
+
+// Parameter type collection registered by network_initialize (March: network_session_parameters_register_parameter_type_collection).
+c_network_session_parameter_type_collection *g_network_session_parameter_message_types;
+
+__forceinline c_network_session_parameter_base::c_network_session_parameter_base()
+{
+    m_update_priority = -1;
+    m_change_request_access = -1;
+    m_type = -1;
+    m_name = NULL;
+    m_session = NULL;
+    m_peers_updated.set_all(false);
+    m_flags = 0;
+}
+__forceinline void c_network_session_parameter_base::initialize(e_network_session_parameter_type type, const char *name,
+                                                                e_parameter_update_priority update_priority,
+                                                                e_parameter_change_request_access change_request_access,
+                                                                c_network_session *session)
+{
+    m_type = type;
+    m_name = name;
+    m_update_priority = update_priority;
+    m_change_request_access = change_request_access;
+    m_session = session;
+}
+__forceinline void c_network_session_parameter_base::clear()
+{
+    bool value = false;
+    m_peers_updated.set_all(value);
+    m_flags = 0;
+    notify_clear();
+}
+__forceinline void c_network_session_parameter_base::reset_peer_state(long peer_index)
+{
+    m_peers_updated[peer_index] = false;
+    notify_reset_peer_state(peer_index);
+}
+__forceinline bool c_network_session_parameter_base::peer_requires_update(long peer_index) const
+{
+    bool result = false;
+    if (get_allowed())
+        result = m_peers_updated[peer_index] == false;
+    return result;
+}
+__forceinline long c_network_session_parameter_base::get_update_size() const
+{
+#ifdef HALO3_64BIT
+    long result = get_update_payload_size() + sizeof(s_network_session_parameter_update);
+    return result;
+#else
+    long result = get_update_payload_size() + 4;
+    return result;
+#endif
+}
+__forceinline void c_network_session_parameter_base::build_update(long peer_index,
+                                                                  s_network_session_parameter_update *update,
+                                                                  long size) const
+{
+    get_update_payload(peer_index, update->payload);
+}
+__forceinline bool c_network_session_parameter_base::handle_update(const s_network_session_parameter_update *update,
+                                                                   long size)
+{
+    bool result = handle_update_payload(update->payload);
+    if (result && parameter_data_ready_for_consumption())
+        m_flags |= 1;
+    return result;
+}
+__forceinline bool c_network_session_parameter_base::handle_change_request(const void *request, long request_size)
+{
+    return handle_change_request_payload(request);
+}
+__forceinline void c_network_session_parameter_base::notify_update_sent_to_peer(long peer_index)
+{
+    notify_update_payload_sent_to_peer(peer_index);
+    if (can_set_peer_no_longer_requires_update(peer_index))
+        m_peers_updated[peer_index] = 1;
+}
+inline long c_network_session_parameter_base::get_change_request_size() const
+{
+    return get_change_request_payload_size();
+}
+inline void c_network_session_parameter_base::build_change_request(long peer_index, void *buffer, long size) const
+{
+    get_change_request_payload(peer_index, buffer);
+}
+inline void c_network_session_parameter_base::notify_change_request_sent()
+{
+    notify_change_request_payload_sent();
+    if (can_clear_change_request_desired())
+        m_flags &= ~2;
+}
+template <typename t_type> c_generic_network_session_parameter_data<t_type>::c_generic_network_session_parameter_data()
+{
+    clear_internal();
+}
+template <typename t_type> __forceinline void c_generic_network_session_parameter_data<t_type>::clear_internal()
+{
+    memset(&m_data, 0, sizeof(m_data));
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+// March's buffer constructor, kept local while other bitstream users retain aggregate initialization.
+static __forceinline void network_session_parameters_initialize_bitstream(c_bitstream *stream, unsigned char *data,
+                                                                          long data_size_bytes)
+{
+    stream->m_data_size_bytes = data_size_bytes;
+    stream->m_data_size_alignment = 1;
+    stream->m_data = data;
+    stream->m_data_max = data + data_size_bytes;
+    stream->reset(0);
+}
+
+template <typename t_type>
+void c_generic_network_session_parameter_data<t_type>::get_update_payload(long peer_index, void *payload) const
+{
+    t_type *data = (t_type *)payload;
+    *data = m_data;
+}
+
+template <typename t_type> long c_generic_network_session_parameter_data<t_type>::get_update_payload_size() const
+{
+    return sizeof(t_type);
+}
+
+template <typename t_type>
+bool c_generic_network_session_parameter_data<t_type>::handle_update_payload(const void *payload)
+{
+    const t_type *data = (const t_type *)payload;
+    m_data = *data;
+    return true;
+}
+
+template <typename t_type>
+void c_generic_network_session_parameter_data<t_type>::get_change_request_payload(long payload_size,
+                                                                                  void *payload) const
+{
+    t_type *data = (t_type *)payload;
+    *data = m_requested_data;
+}
+
+template <typename t_type>
+long c_generic_network_session_parameter_data<t_type>::get_change_request_payload_size() const
+{
+    return sizeof(t_type);
+}
+
+template <typename t_type>
+bool c_generic_network_session_parameter_data<t_type>::handle_change_request_payload(const void *payload)
+{
+    const t_type *data = (const t_type *)payload;
+    if (memcmp(&m_data, data, sizeof(m_data)) != 0 || !get_allowed())
+    {
+        m_data = *data;
+        set_update_required();
+    }
+    return true;
+}
+
+template <typename t_type> c_network_session_parameter_chunked<t_type>::c_network_session_parameter_chunked()
+{
+    m_maximum_chunk_count =
+        s_network_session_parameter_chunked_capacity<t_type>::size / k_network_session_parameter_chunk_size;
+    clear_internal();
+}
+
+template <typename t_type>
+long c_network_session_parameter_chunked<t_type>::get_chunk_count_by_buffer_size(long buffer_size, long chunk_size)
+{
+    long chunk_count = buffer_size / chunk_size;
+    if (buffer_size % chunk_size != 0)
+        chunk_count++;
+    return chunk_count;
+}
+
+template <typename t_type>
+__forceinline const char *c_network_session_parameter_chunked<t_type>::get_chunk(long chunk_index,
+                                                                                 long *chunk_size) const
+{
+    const char *chunk = &m_transmit_data[chunk_index * k_network_session_parameter_chunk_size];
+    *chunk_size = k_network_session_parameter_chunk_size;
+    if (chunk_index == m_transmit_chunk_count - 1)
+        *chunk_size = m_transmit_size - chunk_index * k_network_session_parameter_chunk_size;
+    return chunk;
+}
+template <typename t_type>
+__forceinline const char *c_network_session_parameter_chunked<t_type>::get_update_chunk(long chunk_index,
+                                                                                        long *chunk_size) const
+{
+    const char *data = m_update_data;
+    long offset = chunk_index * k_network_session_parameter_chunk_size;
+    const char *chunk = data + offset;
+    *chunk_size = k_network_session_parameter_chunk_size;
+    if (chunk_index == m_update_chunk_count - 1)
+        *chunk_size = m_update_size - chunk_index * k_network_session_parameter_chunk_size;
+    return chunk;
+}
+template <typename t_type> __forceinline void c_network_session_parameter_chunked<t_type>::reset_chunks()
+{
+    long value = -1;
+    for (long index = 0; index < 16; index++)
+        m_peer_chunk_indices[index] = value;
+    m_change_request_chunk_index = -1;
+    memset(m_update_data, 0, sizeof(m_update_data));
+    m_update_size = -1;
+    m_update_chunk_count = -1;
+    m_update_checksum = 0xffffffffu;
+    memset(m_transmit_data, 0, sizeof(m_transmit_data));
+    m_transmit_size = -1;
+    m_transmit_chunk_count = -1;
+    m_transmit_checksum = 0xffffffffu;
+    m_received_update_chunk_index = -1;
+    m_received_change_request_chunk_index = -1;
+}
+
+/* Stores a new value when it differs from the cached one (or none is held
+   yet), clears the checksum and notifies through the first virtual. */
+
+/* Stores a new value when it differs from the cached one (or none is held
+   yet), clears the checksum and notifies through the first virtual. */
+
+/* Stores a new value when it differs from the cached one (or none is held
+   yet), clears the checksum and notifies through the first virtual. */
+
+/* Stores a new value when it differs from the cached one (or none is held
+   yet), clears the checksum and notifies through the first virtual. */
+
+/* Stores a new value when it differs from the cached one (or none is held
+   yet), clears the checksum and notifies through the first virtual. */
+
+void c_network_session_parameters::clear()
+{
+    m_flags = 0;
+    m_peers_reset_mask = 0;
+    for (unsigned long index = 0; index < 47; index++)
+        m_parameter_interfaces[index]->clear();
+}
+
+void c_network_session_parameters::clear_parameters_with_mask(unsigned __int64 mask)
+{
+    unsigned __int64 bit = 0;
+    c_network_session_parameter_base **pointer = (c_network_session_parameter_base **)m_parameter_interfaces;
+    int remaining = 47;
+    do
+    {
+        if ((1ui64 << bit & mask) != 0)
+        {
+            c_network_session_parameter_base *object = *pointer;
+            object->clear();
+        }
+        remaining--;
+        pointer++;
+        bit++;
+    } while (remaining != 0U);
+}
+
+void c_network_session_parameters::reset_peer_state(long slot)
+{
+    m_peers_reset_mask &= ~(1 << slot);
+    for (int i = 0; i < 47; i++)
+    {
+        c_network_session_parameter_base *object = (c_network_session_parameter_base *)m_parameter_interfaces[i];
+        object->reset_peer_state(slot);
+    }
+}
+
+bool c_network_session_parameters::handle_update(const s_network_message_parameters_update *update)
+{
+    c_network_session *m_session = this->m_session;
+    bool result = true;
+    if (m_session->compare_session_id(&update->session_id) && !m_session->is_host() && update->updated_parameters)
+    {
+        long handled_payload_size = 0;
+        unsigned __int64 handled_parameter_flags = 0;
+        if (update->initial_update)
+            clear();
+        for (long parameter_index = 0; parameter_index < 47; parameter_index++)
+        {
+            if (((1i64 << (long)parameter_index) & update->cleared_parameters) != 0)
+            {
+                c_network_session_parameter_base *parameter = m_parameter_interfaces[parameter_index];
+                if (!parameter->desires_change_request())
+                    parameter->clear();
+            }
+        }
+        result = parameters_handle_update(update->updated_parameters, update->payload, 0x1800, &handled_payload_size,
+                                          &handled_parameter_flags);
+        if (result && (handled_parameter_flags == 0 || handled_payload_size != 0))
+            m_flags |= 1;
+    }
+    return result;
+}
+
+bool c_network_session_parameters::handle_change_request(e_parameter_change_request_source source,
+                                                         const s_network_message_parameters_request *request)
+{
+    bool result = true;
+    c_network_session *m_session = this->m_session;
+    if (m_session->compare_session_id(&request->session_id) && m_session->is_host())
+    {
+        const unsigned char *payload = request->data;
+        long total_size = 0;
+        long parameter_index = 0;
+        do
+        {
+            if ((unsigned long)parameter_index >= 47)
+                break;
+            if (((1i64 << parameter_index) & request->parameter_flags) != 0)
+            {
+                c_network_session_parameter_base *parameter = m_parameter_interfaces[parameter_index];
+                long size = parameter->get_change_request_size();
+                if ((unsigned long)(size + total_size) <= sizeof(request->data))
+                {
+                    result = parameter->handle_change_request(payload, size);
+                    if (result)
+                    {
+                        payload += size;
+                        total_size += size;
+                    }
+                }
+                else
+                {
+                    result = false;
+                }
+            }
+            parameter_index++;
+        } while (result);
+    }
+    return result;
+}
+void c_network_session_parameters::check_to_send_change_requests()
+{
+    long host_peer_index = m_session->get_session_membership()->host_peer_index();
+    if (host_peer_index == -1)
+        return;
+    long channel_index = m_session->get_peer_observer_channel(host_peer_index);
+    if (channel_index == -1)
+        return;
+    s_network_message_parameters_request request;
+    unsigned char *data = request.data;
+    unsigned long total_size = 0;
+    memset(&request, 0, sizeof(request));
+    m_session->get_session_id(&request.session_id);
+    for (long parameter_index = 0; parameter_index < sizeof(m_parameter_interfaces) / sizeof(m_parameter_interfaces[0]);
+         parameter_index++)
+    {
+        c_network_session_parameter_base *parameter = m_parameter_interfaces[parameter_index];
+        if (parameter->desires_change_request())
+        {
+            long size = parameter->get_change_request_size();
+            if (total_size + size > sizeof(request.data))
+                break;
+            parameter->build_change_request(host_peer_index, data, size);
+            request.parameter_flags |= 1i64 << parameter_index;
+            data += size;
+            total_size += size;
+        }
+    }
+    if (request.parameter_flags == 0)
+        return;
+    if (!m_observer->observer_channel_connected(m_session->observer_owner(), channel_index))
+        return;
+    if (m_observer->observer_channel_backlogged(m_session->observer_owner(), channel_index,
+                                                _network_message_type_parameters_request))
+    {
+        m_observer->observer_channel_set_waiting_on_backlog(m_session->observer_owner(), channel_index,
+                                                            _network_message_type_parameters_request);
+    }
+    else
+    {
+        m_observer->observer_channel_send_message(m_session->observer_owner(), channel_index, false,
+                                                  _network_message_type_parameters_request, sizeof(request), &request);
+        for (long parameter_index = 0;
+             parameter_index < sizeof(m_parameter_interfaces) / sizeof(m_parameter_interfaces[0]); parameter_index++)
+        {
+            if (request.parameter_flags & (1i64 << parameter_index))
+                m_parameter_interfaces[parameter_index]->notify_change_request_sent();
+        }
+    }
+}
+
+void c_network_session_parameters::register_parameters()
+{
+    m_parameter_interfaces[_network_session_parameter_type_session_size] = &m_parameters.session_size;
+    m_parameter_interfaces[_network_session_parameter_type_session_size]->initialize(
+        _network_session_parameter_type_session_size, "session-size", _parameter_update_priority_high,
+        _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_session_mode] = &m_parameters.session_mode;
+    m_parameter_interfaces[_network_session_parameter_type_session_mode]->initialize(
+        _network_session_parameter_type_session_mode, "session-mode", _parameter_update_priority_high,
+        _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_privacy_mode] = &m_parameters.privacy_mode;
+    m_parameter_interfaces[_network_session_parameter_type_privacy_mode]->initialize(
+        _network_session_parameter_type_privacy_mode, "privacy-mode", _parameter_update_priority_high,
+        _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_ui_game_mode] = &m_parameters.ui_game_mode;
+    m_parameter_interfaces[_network_session_parameter_type_ui_game_mode]->initialize(
+        _network_session_parameter_type_ui_game_mode, "ui-game-mode", _parameter_update_priority_high,
+        _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_map] = &m_parameters.map;
+    m_parameter_interfaces[_network_session_parameter_type_map]->initialize(
+        _network_session_parameter_type_map, "map", _parameter_update_priority_default,
+        _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_initial_participants] = &m_parameters.initial_participants;
+    m_parameter_interfaces[_network_session_parameter_type_initial_participants]->initialize(
+        _network_session_parameter_type_initial_participants, "initial-participants",
+        _parameter_update_priority_default, _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_game_instance] = &m_parameters.game_instance;
+    m_parameter_interfaces[_network_session_parameter_type_game_instance]->initialize(
+        _network_session_parameter_type_game_instance, "game-instance", _parameter_update_priority_default,
+        _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_random_seed] = &m_parameters.random_seed;
+    m_parameter_interfaces[_network_session_parameter_type_random_seed]->initialize(
+        _network_session_parameter_type_random_seed, "random-seed", _parameter_update_priority_default,
+        _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_language] = &m_parameters.language;
+    m_parameter_interfaces[_network_session_parameter_type_language]->initialize(
+        _network_session_parameter_type_language, "language", _parameter_update_priority_default,
+        _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_determinism_version] = &m_parameters.determinism_version;
+    m_parameter_interfaces[_network_session_parameter_type_determinism_version]->initialize(
+        _network_session_parameter_type_determinism_version, "determinism-version", _parameter_update_priority_default,
+        _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_simulation_protocol] = &m_parameters.simulation_protocol;
+    m_parameter_interfaces[_network_session_parameter_type_simulation_protocol]->initialize(
+        _network_session_parameter_type_simulation_protocol, "simulation-protocol", _parameter_update_priority_default,
+        _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_campaign_difficulty] = &m_parameters.campaign_difficulty;
+    m_parameter_interfaces[_network_session_parameter_type_campaign_difficulty]->initialize(
+        _network_session_parameter_type_campaign_difficulty, "campaign-difficulty", _parameter_update_priority_default,
+        _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_campaign_active_primary_skulls] =
+        &m_parameters.campaign_active_primary_skulls;
+    m_parameter_interfaces[_network_session_parameter_type_campaign_active_primary_skulls]->initialize(
+        _network_session_parameter_type_campaign_active_primary_skulls, "campaign-active-primary-skulls",
+        _parameter_update_priority_default, _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_campaign_active_secondary_skulls] =
+        &m_parameters.campaign_active_secondary_skulls;
+    m_parameter_interfaces[_network_session_parameter_type_campaign_active_secondary_skulls]->initialize(
+        _network_session_parameter_type_campaign_active_secondary_skulls, "campaign-active-secondary-skulls",
+        _parameter_update_priority_default, _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_campaign_metagame_scoring] =
+        &m_parameters.campaign_metagame_scoring;
+    m_parameter_interfaces[_network_session_parameter_type_campaign_metagame_scoring]->initialize(
+        _network_session_parameter_type_campaign_metagame_scoring, "campaign-metagame-scoring",
+        _parameter_update_priority_default, _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_campaign_insertion_point] =
+        &m_parameters.campaign_insertion_point;
+    m_parameter_interfaces[_network_session_parameter_type_campaign_insertion_point]->initialize(
+        _network_session_parameter_type_campaign_insertion_point, "campaign-insertion_point",
+        _parameter_update_priority_default, _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_ui_state] = &m_parameters.ui_state;
+    m_parameter_interfaces[_network_session_parameter_type_ui_state]->initialize(
+        _network_session_parameter_type_ui_state, "ui-state", _parameter_update_priority_default,
+        _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_end_game] = &m_parameters.end_game;
+    m_parameter_interfaces[_network_session_parameter_type_end_game]->initialize(
+        _network_session_parameter_type_end_game, "end-game", _parameter_update_priority_default,
+        _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_start_mode] = &m_parameters.start_mode;
+    m_parameter_interfaces[_network_session_parameter_type_start_mode]->initialize(
+        _network_session_parameter_type_start_mode, "start-mode", _parameter_update_priority_default,
+        _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_game_variant] = &m_parameters.game_variant;
+    m_parameter_interfaces[_network_session_parameter_type_game_variant]->initialize(
+        _network_session_parameter_type_game_variant, "game-variant", _parameter_update_priority_default,
+        _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_map_variant] = &m_parameters.map_variant;
+    m_parameter_interfaces[_network_session_parameter_type_map_variant]->initialize(
+        _network_session_parameter_type_map_variant, "map-variant", _parameter_update_priority_default,
+        _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_saved_film] = &m_parameters.saved_film;
+    m_parameter_interfaces[_network_session_parameter_type_saved_film]->initialize(
+        _network_session_parameter_type_saved_film, "saved-film", _parameter_update_priority_default,
+        _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_saved_film_game_options] =
+        &m_parameters.saved_film_game_options;
+    m_parameter_interfaces[_network_session_parameter_type_saved_film_game_options]->initialize(
+        _network_session_parameter_type_saved_film_game_options, "saved-film-game-options",
+        _parameter_update_priority_default, _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_game_start_status] = &m_parameters.game_start_status;
+    m_parameter_interfaces[_network_session_parameter_type_game_start_status]->initialize(
+        _network_session_parameter_type_game_start_status, "game-start-status", _parameter_update_priority_default,
+        _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_countdown_timer] = &m_parameters.countdown_timer;
+    m_parameter_interfaces[_network_session_parameter_type_countdown_timer]->initialize(
+        _network_session_parameter_type_countdown_timer, "countdown-timer", _parameter_update_priority_default,
+        _parameter_change_request_access_leader, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_voice_repeater] = &m_parameters.voice_repeater;
+    m_parameter_interfaces[_network_session_parameter_type_voice_repeater]->initialize(
+        _network_session_parameter_type_voice_repeater, "voice-repeater", _parameter_update_priority_default,
+        _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_requested_remote_join_data] =
+        &m_parameters.requested_remote_join_data;
+    m_parameter_interfaces[_network_session_parameter_type_requested_remote_join_data]->initialize(
+        _network_session_parameter_type_requested_remote_join_data, "requested-remote-join-data",
+        _parameter_update_priority_default, _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_remote_join_data] = &m_parameters.remote_join_data;
+    m_parameter_interfaces[_network_session_parameter_type_remote_join_data]->initialize(
+        _network_session_parameter_type_remote_join_data, "remote-join-data", _parameter_update_priority_default,
+        _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_arbitration_nonce] =
+        &m_parameters.matchmaking_arbitration_nonce;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_arbitration_nonce]->initialize(
+        _network_session_parameter_type_matchmaking_arbitration_nonce, "matchmaking-arbitration-nonce",
+        _parameter_update_priority_default, _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_hopper_list] =
+        &m_parameters.matchmaking_hopper_list;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_hopper_list]->initialize(
+        _network_session_parameter_type_matchmaking_hopper_list, "matchmaking-hopper-list",
+        _parameter_update_priority_default, _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_game_list] = &m_parameters.matchmaking_game_list;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_game_list]->initialize(
+        _network_session_parameter_type_matchmaking_game_list, "matchmaking-game-list",
+        _parameter_update_priority_default, _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_requested_hopper] =
+        &m_parameters.matchmaking_requested_hopper;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_requested_hopper]->initialize(
+        _network_session_parameter_type_matchmaking_requested_hopper, "matchmaking-requested-hopper",
+        _parameter_update_priority_default, _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_hopper] = &m_parameters.matchmaking_hopper;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_hopper]->initialize(
+        _network_session_parameter_type_matchmaking_hopper, "matchmaking-hopper", _parameter_update_priority_default,
+        _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_abort_requested] =
+        &m_parameters.matchmaking_abort_requested;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_abort_requested]->initialize(
+        _network_session_parameter_type_matchmaking_abort_requested, "matchmaking-abort-requested",
+        _parameter_update_priority_default, _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_search_preference] =
+        &m_parameters.matchmaking_search_preference;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_search_preference]->initialize(
+        _network_session_parameter_type_matchmaking_search_preference, "matchmaking-search-preference",
+        _parameter_update_priority_default, _parameter_change_request_access_peer, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_progress] = &m_parameters.matchmaking_progress;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_progress]->initialize(
+        _network_session_parameter_type_matchmaking_progress, "matchmaking-progress",
+        _parameter_update_priority_default, _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_progress_search_criteria] =
+        &m_parameters.matchmaking_progress_search_criteria;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_progress_search_criteria]->initialize(
+        _network_session_parameter_type_matchmaking_progress_search_criteria, "matchmaking-progress-search-criteria",
+        _parameter_update_priority_default, _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_assembly_peer_evict_mask] =
+        &m_parameters.matchmaking_assembly_peer_evict_mask;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_assembly_peer_evict_mask]->initialize(
+        _network_session_parameter_type_matchmaking_assembly_peer_evict_mask, "matchmaking-assembly-peer-evict-mask",
+        _parameter_update_priority_default, _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_rematch_data] =
+        &m_parameters.matchmaking_rematch_data;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_rematch_data]->initialize(
+        _network_session_parameter_type_matchmaking_rematch_data, "matchmaking-rematch-data",
+        _parameter_update_priority_default, _parameter_change_request_access_leader, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_hopper_statistics] =
+        &m_parameters.matchmaking_hopper_statistics;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_hopper_statistics]->initialize(
+        _network_session_parameter_type_matchmaking_hopper_statistics, "matchmaking-hopper-statistics",
+        _parameter_update_priority_default, _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_tip] = &m_parameters.matchmaking_tip;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_tip]->initialize(
+        _network_session_parameter_type_matchmaking_tip, "matchmaking-tip", _parameter_update_priority_default,
+        _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_suppress_progress] =
+        &m_parameters.matchmaking_suppress_progress;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_suppress_progress]->initialize(
+        _network_session_parameter_type_matchmaking_suppress_progress, "matchmaking-suppress-progress",
+        _parameter_update_priority_default, _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_synchronous_out_of_sync] =
+        &m_parameters.synchronous_out_of_sync;
+    m_parameter_interfaces[_network_session_parameter_type_synchronous_out_of_sync]->initialize(
+        _network_session_parameter_type_synchronous_out_of_sync, "synchronous-out-of-sync",
+        _parameter_update_priority_default, _parameter_change_request_access_leader, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_messaging] = &m_parameters.matchmaking_messaging;
+    m_parameter_interfaces[_network_session_parameter_type_matchmaking_messaging]->initialize(
+        _network_session_parameter_type_matchmaking_messaging, "matchmaking-messaging",
+        _parameter_update_priority_default, _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_host_frame_quality] = &m_parameters.host_frame_quality;
+    m_parameter_interfaces[_network_session_parameter_type_host_frame_quality]->initialize(
+        _network_session_parameter_type_host_frame_quality, "host-frame-quality", _parameter_update_priority_default,
+        _parameter_change_request_access_default, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_request_campaign_quit] = &m_parameters.request_campaign_quit;
+    m_parameter_interfaces[_network_session_parameter_type_request_campaign_quit]->initialize(
+        _network_session_parameter_type_request_campaign_quit, "request-campaign-quit",
+        _parameter_update_priority_default, _parameter_change_request_access_leader, m_session);
+    m_parameter_interfaces[_network_session_parameter_type_leader_properties] = &m_parameters.leader_properties;
+    m_parameter_interfaces[_network_session_parameter_type_leader_properties]->initialize(
+        _network_session_parameter_type_leader_properties, "leader-properties", _parameter_update_priority_default,
+        _parameter_change_request_access_peer, m_session);
+}
+
+void c_network_session_parameters::update()
+{
+    c_network_session *m_session = this->m_session;
+    long state = m_session->m_local_state;
+    bool in_game = (unsigned long)m_session->m_local_state >= 4 && (unsigned long)m_session->m_local_state < 10;
+    if (in_game && state != 9)
+    {
+        if (m_session->is_host())
+            check_to_send_updates();
+        else
+            check_to_send_change_requests();
+    }
+}
+
+bool c_network_session_parameters::initial_update_received() const
+{
+    if (m_session->is_host())
+        return true;
+    return (m_flags & 1) != 0;
+}
+
+bool c_network_session_parameters::parameters_valid(unsigned __int64 mask) const
+{
+    bool result = true;
+    long index = 0;
+    c_network_session_parameter_base *const *parameter = m_parameter_interfaces;
+    do
+    {
+        if (((((unsigned __int64)1) << index) & mask) != 0 && !parameter[0]->get_allowed())
+        {
+            result = false;
+            break;
+        }
+        index = index + 1;
+        parameter = parameter + 1;
+    } while (index < 47);
+    return result;
+}
+
+bool c_network_session_parameters::parameters_transmitted_to_peers(unsigned __int64 mask) const
+{
+    const c_network_session_membership *membership = m_session->get_session_membership();
+    long host_peer_index = membership->m_current_membership.host_peer_index;
+    bool result = true;
+    for (long peer_index = membership->get_first_peer(); peer_index != -1;
+         peer_index = membership->get_next_peer(peer_index))
+    {
+        if (peer_index == host_peer_index)
+            continue;
+#ifdef HALO3_BOTS_ENABLED
+        if (bot_is_virtual_peer(*membership->get_peer_address(peer_index)))
+            continue;
+#endif
+        unsigned __int64 parameters_requiring_update = 0;
+        for (long parameter_index = 0; parameter_index < k_network_session_parameter_type_count; parameter_index++)
+        {
+            c_network_session_parameter_base *parameter = m_parameter_interfaces[parameter_index];
+            bool requires_update = false;
+            if (parameter->get_allowed())
+                requires_update = parameter->peer_requires_update(peer_index);
+            if (requires_update)
+                parameters_requiring_update |= 1ui64 << parameter_index;
+        }
+        if ((parameters_requiring_update & mask) != 0)
+        {
+            result = false;
+            break;
+        }
+    }
+    return result;
+}
+
+void c_network_session_parameters::add_parameters_to_update(long peer_index, bool high_priority_only,
+                                                            unsigned char *buffer, long buffer_size,
+                                                            unsigned __int64 *update_mask, long *update_size)
+{
+    long size = 0;
+    unsigned __int64 included_mask = *update_mask;
+    for (unsigned long index = 0; index < 47; index++)
+    {
+        c_network_session_parameter_base *parameter = m_parameter_interfaces[index];
+        if (parameter->peer_requires_update(peer_index) &&
+            (!high_priority_only || parameter->get_update_priority() == 1))
+        {
+            long parameter_size = parameter->get_update_size();
+            if (size + parameter_size < 6144)
+            {
+                s_network_session_parameter_update *update = (s_network_session_parameter_update *)buffer;
+                update->payload = buffer + sizeof(*update);
+                parameter->build_update(peer_index, update, parameter_size);
+                update->payload = 0;
+                buffer += parameter_size;
+                size += parameter_size;
+                included_mask |= 1i64 << (long)index;
+                continue;
+            }
+            else
+                break;
+        }
+    }
+    *update_mask = included_mask;
+    *update_size = size;
+}
+
+bool c_network_session_parameters::parameters_handle_update(unsigned __int64 update_mask, const unsigned char *buffer,
+                                                            long buffer_size, long *update_size,
+                                                            unsigned __int64 *handled_mask)
+{
+    bool result = true;
+    unsigned __int64 included_mask = 0;
+    long size = 0;
+    for (unsigned long index = 0; result && index < 47; index++)
+    {
+        c_network_session_parameter_base *parameter = m_parameter_interfaces[index];
+        if ((update_mask & (1i64 << (long)index)) != 0)
+        {
+            long parameter_size = parameter->get_update_size();
+            s_network_session_parameter_update update = *(const s_network_session_parameter_update *)buffer;
+            update.payload = (unsigned char *)buffer + sizeof(update);
+            result = parameter->handle_update(&update, parameter_size);
+            if (result)
+            {
+                buffer += parameter_size;
+                size += parameter_size;
+                included_mask |= 1i64 << (long)index;
+            }
+        }
+    }
+    *update_size = size;
+    *handled_mask = included_mask;
+    return result;
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_network_session_parameter_session_mode>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_network_session_parameter_game_start_status>::handle_update_payload(
+    const void *payload)
+{
+    const s_network_session_parameter_game_start_status *data =
+        (const s_network_session_parameter_game_start_status *)payload;
+    m_data = *data;
+    return true;
+}
+
+template <>
+bool c_generic_network_session_parameter_data<
+    s_network_session_parameter_game_start_status>::handle_change_request_payload(const void *payload)
+{
+    const s_network_session_parameter_game_start_status *data =
+        (const s_network_session_parameter_game_start_status *)payload;
+    if (memcmp(&m_data, data, sizeof(m_data)) != 0 || !get_allowed())
+    {
+        m_data = *data;
+        set_update_required();
+    }
+    return true;
+}
+
+template <> void c_generic_network_session_parameter_data<s_network_session_parameter_countdown_timer>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_network_session_parameter_countdown_timer>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_parameter_countdown_timer>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    *(s_network_session_parameter_countdown_timer *)payload = m_data;
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_network_session_parameter_countdown_timer>::handle_update_payload(
+    const void *payload)
+{
+    m_data = *(const s_network_session_parameter_countdown_timer *)payload;
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_parameter_countdown_timer>::get_change_request_payload(
+    long payload_size, void *payload) const
+{
+    *(s_network_session_parameter_countdown_timer *)payload = m_requested_data;
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_parameter_initial_participants>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_network_session_parameter_initial_participants>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_parameter_initial_participants>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    s_network_session_parameter_initial_participants *data =
+        (s_network_session_parameter_initial_participants *)payload;
+    memcpy(data, &m_data, sizeof(*data));
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_network_session_parameter_initial_participants>::handle_update_payload(
+    const void *payload)
+{
+    const s_network_session_parameter_initial_participants *data =
+        (const s_network_session_parameter_initial_participants *)payload;
+    memcpy(&m_data, data, sizeof(m_data));
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_network_session_parameter_initial_participants>::get_change_request_payload(long payload_size,
+                                                                                  void *payload) const
+{
+    s_network_session_parameter_initial_participants *data =
+        (s_network_session_parameter_initial_participants *)payload;
+    memcpy(data, &m_requested_data, sizeof(*data));
+}
+
+template <>
+long c_generic_network_session_parameter_data<
+    s_network_session_parameter_initial_participants>::get_change_request_payload_size() const
+{
+    return sizeof(s_network_session_parameter_initial_participants);
+}
+
+template <>
+bool c_generic_network_session_parameter_data<
+    s_network_session_parameter_initial_participants>::handle_change_request_payload(const void *payload)
+{
+    const s_network_session_parameter_initial_participants *data =
+        (const s_network_session_parameter_initial_participants *)payload;
+    if (memcmp(&m_data, data, sizeof(m_data)) != 0 || !get_allowed())
+    {
+        memcpy(&m_data, data, sizeof(m_data));
+        set_update_required();
+    }
+    return true;
+}
+
+template <> inline void c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::clear_internal()
+{
+    reset_chunks();
+}
+
+template <>
+inline void c_generic_network_session_parameter_data<s_network_session_parameter_game_variant>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+inline void c_generic_network_session_parameter_data<
+    s_network_session_parameter_game_variant>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template c_network_session_parameter_chunked<
+    s_network_session_parameter_game_variant>::c_network_session_parameter_chunked();
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::notify_set_update_required()
+{
+    c_bitstream encoded_update;
+    network_session_parameters_initialize_bitstream(&encoded_update, (unsigned char *)m_update_data,
+                                                    sizeof(m_update_data));
+    encoded_update.begin_writing();
+    encode_update(&encoded_update, &m_data);
+    encoded_update.finish_writing(NULL);
+    if (encoded_update.error_occurred())
+    {
+        this->get_session_description();
+        m_update_size = -1;
+        m_update_chunk_count = -1;
+        m_update_checksum = 0xffffffff;
+    }
+    else
+    {
+        m_update_size = encoded_update.get_space_used_in_bytes();
+        m_update_chunk_count = get_chunk_count_by_buffer_size(m_update_size, k_network_session_parameter_chunk_size);
+        m_update_checksum = 0xffffffff;
+        m_update_checksum = crc_checksum_buffer(m_update_checksum, m_update_data, m_update_size);
+        for (long peer_index = 0; peer_index < 16; peer_index++)
+            m_peer_chunk_indices[peer_index] = -1;
+    }
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::notify_set_change_request()
+{
+    c_bitstream encoded_change_request;
+    network_session_parameters_initialize_bitstream(&encoded_change_request, (unsigned char *)m_transmit_data,
+                                                    sizeof(m_transmit_data));
+    encoded_change_request.begin_writing();
+    encode_change_request(&encoded_change_request, &m_requested_data);
+    encoded_change_request.finish_writing(NULL);
+    if (encoded_change_request.error_occurred())
+    {
+        m_transmit_size = -1;
+        m_transmit_chunk_count = -1;
+        m_transmit_checksum = 0xffffffff;
+    }
+    else
+    {
+        m_transmit_size = encoded_change_request.get_space_used_in_bytes();
+        m_transmit_chunk_count =
+            get_chunk_count_by_buffer_size(m_transmit_size, k_network_session_parameter_chunk_size);
+        m_transmit_checksum = 0xffffffff;
+        m_transmit_checksum = crc_checksum_buffer(m_transmit_checksum, m_transmit_data, m_transmit_size);
+        m_change_request_chunk_index = -1;
+    }
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::notify_update_payload_sent_to_peer(
+    long peer_index)
+{
+    m_peer_chunk_indices[peer_index]++;
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::notify_change_request_payload_sent()
+{
+    m_change_request_chunk_index++;
+}
+
+template <>
+bool c_network_session_parameter_chunked<
+    s_network_session_parameter_game_variant>::can_set_peer_no_longer_requires_update(long peer_index)
+{
+    return m_peer_chunk_indices[peer_index] == m_update_chunk_count - 1;
+}
+
+template <>
+bool c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::can_clear_change_request_desired()
+{
+    return m_change_request_chunk_index == m_transmit_chunk_count - 1;
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    s_network_session_parameter_chunked_change_request *update =
+        (s_network_session_parameter_chunked_change_request *)payload;
+    if (m_update_chunk_count > 0 && m_update_size > 0)
+    {
+        update->chunk_index = m_peer_chunk_indices[peer_index] + 1;
+        if (update->chunk_index == 0)
+        {
+            update->chunk_count = m_update_chunk_count;
+            update->transmit_size = m_update_size;
+            update->transmit_checksum = m_update_checksum;
+        }
+        long chunk_size = 0;
+        const char *chunk = get_update_chunk(update->chunk_index, &chunk_size);
+        memcpy(update->chunk_data, chunk, chunk_size);
+    }
+}
+
+static __forceinline char *
+network_session_parameters_get_chunk_offset_by_chunk_index(char *data, long buffer_size, long transmit_size,
+                                                           long chunk_index, long chunk_count, long maximum_chunk_size,
+                                                           long *chunk_size)
+{
+    char *buffer = data;
+    long offset = chunk_index * maximum_chunk_size;
+    char *chunk = buffer + offset;
+    *chunk_size = maximum_chunk_size;
+    if (chunk_index == chunk_count - 1)
+        *chunk_size = transmit_size - chunk_index * maximum_chunk_size;
+    return chunk;
+}
+
+static __forceinline unsigned long network_session_parameters_crc_new()
+{
+    return 0xffffffff;
+}
+
+template <>
+bool c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::handle_update_payload(
+    const void *payload)
+{
+    const s_network_session_parameter_chunked_change_request *update =
+        (const s_network_session_parameter_chunked_change_request *)payload;
+    bool success = false;
+    bool valid = false;
+
+    if (update->chunk_index == 0)
+    {
+        if (update->chunk_count > 0 && update->chunk_count <= m_maximum_chunk_count && update->transmit_size > 0 &&
+            (unsigned long)update->transmit_size <= sizeof(m_update_data))
+        {
+            m_update_chunk_count = update->chunk_count;
+            m_update_size = update->transmit_size;
+            m_update_checksum = update->transmit_checksum;
+            valid = true;
+        }
+    }
+    else if (update->chunk_index >= 0 && update->chunk_index < m_update_chunk_count &&
+             update->chunk_index == m_received_update_chunk_index + 1)
+    {
+        valid = true;
+    }
+
+    if (valid)
+    {
+        long chunk_size = 0;
+        char *chunk_destination = network_session_parameters_get_chunk_offset_by_chunk_index(
+            m_update_data, sizeof(m_update_data), m_update_size, update->chunk_index, m_update_chunk_count,
+            k_network_session_parameter_chunk_size, &chunk_size);
+
+        memcpy(chunk_destination, update->chunk_data, chunk_size);
+        m_received_update_chunk_index = update->chunk_index;
+        success = true;
+
+        if (update->chunk_index == m_update_chunk_count - 1)
+        {
+            unsigned long checksum = network_session_parameters_crc_new();
+            checksum = crc_checksum_buffer(checksum, m_update_data, m_update_size);
+            if (checksum != m_update_checksum)
+            {
+                success = false;
+            }
+            else
+            {
+                c_bitstream packet;
+                bitstream_initialize(&packet, (const unsigned char *)m_update_data, m_update_size);
+                s_network_session_parameter_game_variant decoded_data;
+                memset(&decoded_data, 0, sizeof(decoded_data));
+                packet.begin_reading();
+                success = decode_update(&packet, &decoded_data);
+                if (success)
+                    m_data = decoded_data;
+            }
+        }
+    }
+
+    if (!success)
+    {
+        m_update_checksum = 0xffffffff;
+        m_update_chunk_count = -1;
+        m_update_size = -1;
+        m_received_update_chunk_index = -1;
+    }
+
+    return success;
+}
+
+template <typename t_type>
+void c_network_session_parameter_chunked<t_type>::get_change_request_payload(long change_request_size,
+                                                                             void *payload) const
+{
+    s_network_session_parameter_chunked_change_request *request =
+        (s_network_session_parameter_chunked_change_request *)payload;
+    if (m_transmit_chunk_count > 0 && m_transmit_size > 0)
+    {
+        request->chunk_index = m_change_request_chunk_index + 1;
+        if (request->chunk_index == 0)
+        {
+            request->chunk_count = m_transmit_chunk_count;
+            request->transmit_size = m_transmit_size;
+            request->transmit_checksum = m_transmit_checksum;
+        }
+        long chunk_size;
+        const char *chunk = get_chunk(request->chunk_index, &chunk_size);
+        memcpy(request->chunk_data, chunk, chunk_size);
+    }
+}
+template void
+c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::get_change_request_payload(long,
+                                                                                                          void *) const;
+
+template <>
+bool c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::handle_change_request_payload(
+    const void *payload)
+{
+    const s_network_session_parameter_chunked_change_request *request =
+        (const s_network_session_parameter_chunked_change_request *)payload;
+    bool success = false;
+    bool valid = false;
+
+    if (request->chunk_index == 0)
+    {
+        if (request->chunk_count > 0 && request->chunk_count <= m_maximum_chunk_count && request->transmit_size > 0)
+        {
+            m_transmit_chunk_count = request->chunk_count;
+            m_transmit_size = request->transmit_size;
+            m_transmit_checksum = request->transmit_checksum;
+            valid = true;
+        }
+    }
+    else if (request->chunk_index >= 0 && request->chunk_index < m_transmit_chunk_count &&
+             request->chunk_index == m_received_change_request_chunk_index + 1)
+    {
+        valid = true;
+    }
+
+    if (valid)
+    {
+        long chunk_size = 0;
+        char *chunk_destination = network_session_parameters_get_chunk_offset_by_chunk_index(
+            m_transmit_data, sizeof(m_transmit_data), m_transmit_size, request->chunk_index, m_transmit_chunk_count,
+            k_network_session_parameter_chunk_size, &chunk_size);
+
+        memcpy(chunk_destination, request->chunk_data, chunk_size);
+        m_received_change_request_chunk_index = request->chunk_index;
+        success = true;
+
+        if (request->chunk_index == m_transmit_chunk_count - 1)
+        {
+            unsigned long checksum = network_session_parameters_crc_new();
+            checksum = crc_checksum_buffer(checksum, m_transmit_data, m_transmit_size);
+            if (checksum != m_transmit_checksum)
+            {
+                success = false;
+            }
+            else
+            {
+                c_bitstream packet;
+                bitstream_initialize(&packet, (const unsigned char *)m_transmit_data, m_transmit_size);
+                s_network_session_parameter_game_variant decoded_data;
+                memset(&decoded_data, 0, sizeof(decoded_data));
+                packet.begin_reading();
+                success = decode_change_request(&packet, &decoded_data);
+                packet.finish_reading();
+                if (success)
+                {
+                    if (memcmp(&m_data, &decoded_data, sizeof(decoded_data)) != 0 || !get_allowed())
+                    {
+                        m_data = decoded_data;
+                        set_update_required();
+                    }
+                }
+            }
+        }
+    }
+
+    if (!success)
+    {
+        m_transmit_checksum = 0xffffffff;
+        m_received_change_request_chunk_index = -1;
+        m_transmit_chunk_count = -1;
+        m_transmit_size = -1;
+    }
+
+    return success;
+}
+
+template <>
+bool c_network_session_parameter_chunked<
+    s_network_session_parameter_game_variant>::parameter_data_ready_for_consumption() const
+{
+    bool result = false;
+    if (m_received_update_chunk_index != -1 && m_update_chunk_count != -1 && m_update_size != -1 &&
+        m_received_update_chunk_index == m_update_chunk_count - 1)
+        result = true;
+    return result;
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::notify_reset_peer_state(
+    long peer_index)
+{
+    m_peer_chunk_indices[peer_index] = -1;
+}
+
+template <> void c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::notify_clear()
+{
+    clear_internal();
+    c_generic_network_session_parameter_data<s_network_session_parameter_game_variant>::notify_clear();
+}
+
+template <>
+void c_network_session_parameter_chunked<
+    s_network_session_parameter_game_variant>::notify_transition_state_to_become_host()
+{
+    reset_chunks();
+    if ((m_flags & 1) != 0)
+        notify_set_update_required();
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template c_network_session_parameter_chunked<
+    s_network_session_parameter_map_variant>::c_network_session_parameter_chunked();
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::notify_set_update_required()
+{
+    c_bitstream encoded_update;
+    network_session_parameters_initialize_bitstream(&encoded_update, (unsigned char *)m_update_data,
+                                                    sizeof(m_update_data));
+    encoded_update.begin_writing();
+    encode_update(&encoded_update, &m_data);
+    encoded_update.finish_writing(NULL);
+    if (encoded_update.error_occurred())
+    {
+        this->get_session_description();
+        m_update_size = -1;
+        m_update_chunk_count = -1;
+        m_update_checksum = 0xffffffff;
+    }
+    else
+    {
+        m_update_size = encoded_update.get_space_used_in_bytes();
+        m_update_chunk_count = get_chunk_count_by_buffer_size(m_update_size, k_network_session_parameter_chunk_size);
+        m_update_checksum = 0xffffffff;
+        m_update_checksum = crc_checksum_buffer(m_update_checksum, m_update_data, m_update_size);
+        for (long peer_index = 0; peer_index < 16; peer_index++)
+            m_peer_chunk_indices[peer_index] = -1;
+    }
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::notify_set_change_request()
+{
+    c_bitstream encoded_change_request;
+    network_session_parameters_initialize_bitstream(&encoded_change_request, (unsigned char *)m_transmit_data,
+                                                    sizeof(m_transmit_data));
+    encoded_change_request.begin_writing();
+    encode_change_request(&encoded_change_request, &m_requested_data);
+    encoded_change_request.finish_writing(NULL);
+    if (encoded_change_request.error_occurred())
+    {
+        m_transmit_size = -1;
+        m_transmit_chunk_count = -1;
+        m_transmit_checksum = 0xffffffff;
+    }
+    else
+    {
+        m_transmit_size = encoded_change_request.get_space_used_in_bytes();
+        m_transmit_chunk_count =
+            get_chunk_count_by_buffer_size(m_transmit_size, k_network_session_parameter_chunk_size);
+        m_transmit_checksum = 0xffffffff;
+        m_transmit_checksum = crc_checksum_buffer(m_transmit_checksum, m_transmit_data, m_transmit_size);
+        m_change_request_chunk_index = -1;
+    }
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::notify_update_payload_sent_to_peer(
+    long peer_index)
+{
+    m_peer_chunk_indices[peer_index]++;
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::notify_change_request_payload_sent()
+{
+    m_change_request_chunk_index++;
+}
+
+template <>
+bool c_network_session_parameter_chunked<
+    s_network_session_parameter_map_variant>::can_set_peer_no_longer_requires_update(long peer_index)
+{
+    long last_chunk = m_update_chunk_count - 1;
+    long peer_chunk = m_peer_chunk_indices[peer_index];
+    return peer_chunk == last_chunk;
+}
+
+template <>
+bool c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::can_clear_change_request_desired()
+{
+    return m_change_request_chunk_index == m_transmit_chunk_count - 1;
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    s_network_session_parameter_chunked_change_request *update =
+        (s_network_session_parameter_chunked_change_request *)payload;
+    if (m_update_chunk_count > 0 && m_update_size > 0)
+    {
+        update->chunk_index = m_peer_chunk_indices[peer_index] + 1;
+        if (update->chunk_index == 0)
+        {
+            update->chunk_count = m_update_chunk_count;
+            update->transmit_size = m_update_size;
+            update->transmit_checksum = m_update_checksum;
+        }
+        long chunk_size = k_network_session_parameter_chunk_size;
+        long offset = update->chunk_index * k_network_session_parameter_chunk_size;
+        const char *chunk = &m_update_data[offset];
+        if (update->chunk_index == m_update_chunk_count - 1)
+            chunk_size = m_update_size - offset;
+        memcpy(update->chunk_data, chunk, chunk_size);
+    }
+}
+
+template <>
+bool c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::handle_update_payload(
+    const void *payload)
+{
+    const s_network_session_parameter_chunked_change_request *update =
+        (const s_network_session_parameter_chunked_change_request *)payload;
+    bool success = false;
+    bool valid = false;
+
+    if (update->chunk_index == 0)
+    {
+        if (update->chunk_count > 0 && update->chunk_count <= m_maximum_chunk_count && update->transmit_size > 0 &&
+            (unsigned long)update->transmit_size <= sizeof(m_update_data))
+        {
+            m_update_chunk_count = update->chunk_count;
+            m_update_size = update->transmit_size;
+            m_update_checksum = update->transmit_checksum;
+            valid = true;
+        }
+    }
+    else if (update->chunk_index >= 0 && update->chunk_index < m_update_chunk_count &&
+             update->chunk_index == m_received_update_chunk_index + 1)
+    {
+        valid = true;
+    }
+
+    if (valid)
+    {
+        long chunk_size = 0;
+        char *chunk_destination = network_session_parameters_get_chunk_offset_by_chunk_index(
+            m_update_data, sizeof(m_update_data), m_update_size, update->chunk_index, m_update_chunk_count,
+            k_network_session_parameter_chunk_size, &chunk_size);
+
+        memcpy(chunk_destination, update->chunk_data, chunk_size);
+        m_received_update_chunk_index = update->chunk_index;
+        success = true;
+
+        if (update->chunk_index == m_update_chunk_count - 1)
+        {
+            unsigned long checksum = network_session_parameters_crc_new();
+            checksum = crc_checksum_buffer(checksum, m_update_data, m_update_size);
+            if (checksum != m_update_checksum)
+            {
+                success = false;
+            }
+            else
+            {
+                c_bitstream packet;
+                bitstream_initialize(&packet, (const unsigned char *)m_update_data, m_update_size);
+                s_network_session_parameter_map_variant decoded_data;
+                memset(&decoded_data, 0, sizeof(decoded_data));
+                packet.begin_reading();
+                success = decode_update(&packet, &decoded_data);
+                if (success)
+                    m_data = decoded_data;
+            }
+        }
+    }
+
+    if (!success)
+    {
+        m_update_checksum = 0xffffffff;
+        m_update_chunk_count = -1;
+        m_update_size = -1;
+        m_received_update_chunk_index = -1;
+    }
+
+    return success;
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::get_change_request_payload(
+    long change_request_size, void *payload) const
+{
+    s_network_session_parameter_chunked_change_request *request =
+        (s_network_session_parameter_chunked_change_request *)payload;
+    if (m_transmit_chunk_count <= 0 || m_transmit_size <= 0)
+        return;
+    request->chunk_index = m_change_request_chunk_index + 1;
+    if (request->chunk_index == 0)
+    {
+        request->chunk_count = m_transmit_chunk_count;
+        request->transmit_size = m_transmit_size;
+        request->transmit_checksum = m_transmit_checksum;
+    }
+    long chunk_size = k_network_session_parameter_chunk_size;
+    long offset = request->chunk_index * k_network_session_parameter_chunk_size;
+    const char *chunk = &m_transmit_data[offset];
+    if (request->chunk_index == m_transmit_chunk_count - 1)
+        chunk_size = m_transmit_size - offset;
+    memcpy(request->chunk_data, chunk, chunk_size);
+}
+
+template <>
+bool c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::handle_change_request_payload(
+    const void *payload)
+{
+    const s_network_session_parameter_chunked_change_request *request =
+        (const s_network_session_parameter_chunked_change_request *)payload;
+    bool success = false;
+    bool valid = false;
+
+    if (request->chunk_index == 0)
+    {
+        if (request->chunk_count > 0 && request->chunk_count <= m_maximum_chunk_count && request->transmit_size > 0)
+        {
+            m_transmit_chunk_count = request->chunk_count;
+            m_transmit_size = request->transmit_size;
+            m_transmit_checksum = request->transmit_checksum;
+            valid = true;
+        }
+    }
+    else if (request->chunk_index >= 0 && request->chunk_index < m_transmit_chunk_count &&
+             request->chunk_index == m_received_change_request_chunk_index + 1)
+    {
+        valid = true;
+    }
+
+    if (valid)
+    {
+        long chunk_size = 0;
+        char *chunk_destination = network_session_parameters_get_chunk_offset_by_chunk_index(
+            m_transmit_data, sizeof(m_transmit_data), m_transmit_size, request->chunk_index, m_transmit_chunk_count,
+            k_network_session_parameter_chunk_size, &chunk_size);
+
+        memcpy(chunk_destination, request->chunk_data, chunk_size);
+        m_received_change_request_chunk_index = request->chunk_index;
+        success = true;
+
+        if (request->chunk_index == m_transmit_chunk_count - 1)
+        {
+            unsigned long checksum = network_session_parameters_crc_new();
+            checksum = crc_checksum_buffer(checksum, m_transmit_data, m_transmit_size);
+            if (checksum != m_transmit_checksum)
+            {
+                success = false;
+            }
+            else
+            {
+                c_bitstream packet;
+                bitstream_initialize(&packet, (const unsigned char *)m_transmit_data, m_transmit_size);
+                s_network_session_parameter_map_variant decoded_data;
+                memset(&decoded_data, 0, sizeof(decoded_data));
+                packet.begin_reading();
+                success = decode_change_request(&packet, &decoded_data);
+                packet.finish_reading();
+                if (success)
+                {
+                    if (memcmp(&m_data, &decoded_data, sizeof(decoded_data)) != 0 || !get_allowed())
+                    {
+                        m_data = decoded_data;
+                        set_update_required();
+                    }
+                }
+            }
+        }
+    }
+
+    if (!success)
+    {
+        m_transmit_checksum = 0xffffffff;
+        m_received_change_request_chunk_index = -1;
+        m_transmit_chunk_count = -1;
+        m_transmit_size = -1;
+    }
+
+    return success;
+}
+
+template <>
+bool c_network_session_parameter_chunked<
+    s_network_session_parameter_map_variant>::parameter_data_ready_for_consumption() const
+{
+    bool result = false;
+    if (m_received_update_chunk_index != -1 && m_update_chunk_count != -1 && m_update_size != -1 &&
+        m_received_update_chunk_index == m_update_chunk_count - 1)
+        result = true;
+    return result;
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::notify_reset_peer_state(
+    long peer_index)
+{
+    m_peer_chunk_indices[peer_index] = -1;
+}
+
+template <> void c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::notify_clear()
+{
+    clear_internal();
+    c_generic_network_session_parameter_data<s_network_session_parameter_map_variant>::notify_clear();
+}
+
+template <>
+void c_network_session_parameter_chunked<
+    s_network_session_parameter_map_variant>::notify_transition_state_to_become_host()
+{
+    clear_internal();
+    if (this->get_allowed())
+    {
+        notify_set_update_required();
+    }
+    c_generic_network_session_parameter_data<
+        s_network_session_parameter_map_variant>::notify_transition_state_to_become_host();
+}
+
+template <>
+inline void c_generic_network_session_parameter_data<s_network_session_parameter_map_variant>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+inline void c_generic_network_session_parameter_data<
+    s_network_session_parameter_map_variant>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_parameter_map_variant>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    s_network_session_parameter_map_variant *data = (s_network_session_parameter_map_variant *)payload;
+    memcpy(data, &m_data, sizeof(*data));
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_network_session_parameter_map_variant>::handle_update_payload(
+    const void *payload)
+{
+    const s_network_session_parameter_map_variant *data = (const s_network_session_parameter_map_variant *)payload;
+    memcpy(&m_data, data, sizeof(m_data));
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_parameter_map_variant>::get_change_request_payload(
+    long payload_size, void *payload) const
+{
+    s_network_session_parameter_map_variant *data = (s_network_session_parameter_map_variant *)payload;
+    memcpy(data, &m_requested_data, sizeof(*data));
+}
+
+// get_update_payload_size and get_change_request_payload_size of
+// c_generic_network_session_parameter_data<s_network_session_parameter_map_variant>, folded by the linker (ICF)
+template <>
+long c_generic_network_session_parameter_data<s_network_session_parameter_map_variant>::get_update_payload_size() const
+{
+    return sizeof(s_network_session_parameter_map_variant);
+}
+template <>
+long c_generic_network_session_parameter_data<
+    s_network_session_parameter_map_variant>::get_change_request_payload_size() const
+{
+    return sizeof(s_network_session_parameter_map_variant);
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_network_session_parameter_map_variant>::handle_change_request_payload(
+    const void *payload)
+{
+    const s_network_session_parameter_map_variant *data = (const s_network_session_parameter_map_variant *)payload;
+    if (memcmp(&m_data, data, sizeof(m_data)) != 0 || !get_allowed())
+    {
+        memcpy(&m_data, data, sizeof(m_data));
+        set_update_required();
+    }
+    return true;
+}
+
+template <> void c_generic_network_session_parameter_data<s_network_session_matchmaking_hopper_list>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_network_session_matchmaking_hopper_list>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_matchmaking_hopper_list>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    memcpy(payload, &m_data, sizeof(m_data));
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_network_session_matchmaking_hopper_list>::handle_update_payload(
+    const void *payload)
+{
+    const s_network_session_matchmaking_hopper_list *data = (const s_network_session_matchmaking_hopper_list *)payload;
+    memcpy(&m_data, data, sizeof(m_data));
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_matchmaking_hopper_list>::get_change_request_payload(
+    long payload_size, void *payload) const
+{
+    memcpy(payload, &m_requested_data, sizeof(m_requested_data));
+}
+
+template <>
+long c_generic_network_session_parameter_data<
+    s_network_session_matchmaking_hopper_list>::get_change_request_payload_size() const
+{
+    return sizeof(s_network_session_matchmaking_hopper_list);
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_network_session_matchmaking_hopper_list>::handle_change_request_payload(
+    const void *payload)
+{
+    const s_network_session_matchmaking_hopper_list *data = (const s_network_session_matchmaking_hopper_list *)payload;
+    if (memcmp(&m_data, data, sizeof(m_data)) != 0 || !get_allowed())
+    {
+        memcpy(&m_data, data, sizeof(m_data));
+        set_update_required();
+    }
+    return true;
+}
+
+template <> void c_generic_network_session_parameter_data<s_network_session_matchmaking_hopper>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_network_session_matchmaking_hopper>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_matchmaking_hopper>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    memcpy(payload, &m_data, sizeof(m_data));
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_network_session_matchmaking_hopper>::handle_update_payload(
+    const void *payload)
+{
+    const s_network_session_matchmaking_hopper *data = (const s_network_session_matchmaking_hopper *)payload;
+    memcpy(&m_data, data, sizeof(m_data));
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_matchmaking_hopper>::get_change_request_payload(
+    long payload_size, void *payload) const
+{
+    memcpy(payload, &m_requested_data, sizeof(m_requested_data));
+}
+
+template <>
+long c_generic_network_session_parameter_data<s_network_session_matchmaking_hopper>::get_update_payload_size() const
+{
+    return sizeof(s_network_session_matchmaking_hopper);
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_network_session_matchmaking_hopper>::handle_change_request_payload(
+    const void *payload)
+{
+    const s_network_session_matchmaking_hopper *data = (const s_network_session_matchmaking_hopper *)payload;
+    if (memcmp(&m_data, data, sizeof(m_data)) != 0 || !get_allowed())
+    {
+        memcpy(&m_data, data, sizeof(m_data));
+        set_update_required();
+    }
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_parameter_matchmaking_rematch_data>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_network_session_parameter_matchmaking_rematch_data>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_parameter_matchmaking_rematch_data>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    memcpy(payload, &m_data, sizeof(m_data));
+}
+
+template <>
+bool c_generic_network_session_parameter_data<
+    s_network_session_parameter_matchmaking_rematch_data>::handle_update_payload(const void *payload)
+{
+    m_data = *(const s_network_session_parameter_matchmaking_rematch_data *)payload;
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_network_session_parameter_matchmaking_rematch_data>::get_change_request_payload(long payload_size,
+                                                                                      void *payload) const
+{
+    memcpy(payload, &m_requested_data, sizeof(m_requested_data));
+}
+
+template <>
+long c_generic_network_session_parameter_data<
+    s_network_session_parameter_matchmaking_rematch_data>::get_update_payload_size() const
+{
+    return sizeof(s_network_session_parameter_matchmaking_rematch_data);
+}
+
+template <> void c_generic_network_session_parameter_data<s_network_session_parameter_game_start_status>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_parameter_game_start_status>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    *(s_network_session_parameter_game_start_status *)payload = m_data;
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_parameter_session_mode>::get_change_request_payload(
+    long payload_size, void *payload) const
+{
+    *(s_network_session_parameter_session_mode *)payload = m_requested_data;
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_saved_film_game_options>::notify_reset_peer_state(
+    long peer_index)
+{
+    m_peer_chunk_indices[peer_index] = -1;
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_saved_film_game_options>::notify_clear()
+{
+    clear_internal();
+    c_generic_network_session_parameter_data<s_network_session_parameter_saved_film_game_options>::notify_clear();
+}
+
+template <>
+void c_network_session_parameter_chunked<
+    s_network_session_parameter_saved_film_game_options>::notify_transition_state_to_become_host()
+{
+    clear_internal();
+    if (get_allowed())
+    {
+        notify_set_update_required();
+    }
+    c_generic_network_session_parameter_data<
+        s_network_session_parameter_saved_film_game_options>::notify_transition_state_to_become_host();
+}
+
+// get_update_payload_size and get_change_request_payload_size of every c_network_session_parameter_chunked<T>
+// return the size of one chunk payload; the linker folded all six (ICF), so they are one function here
+template <>
+long c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::get_update_payload_size() const
+{
+    return sizeof(s_network_session_parameter_chunked_change_request);
+}
+template <>
+long c_network_session_parameter_chunked<s_network_session_parameter_game_variant>::get_change_request_payload_size()
+    const
+{
+    return sizeof(s_network_session_parameter_chunked_change_request);
+}
+template <>
+long c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::get_update_payload_size() const
+{
+    return sizeof(s_network_session_parameter_chunked_change_request);
+}
+template <>
+long c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::get_change_request_payload_size()
+    const
+{
+    return sizeof(s_network_session_parameter_chunked_change_request);
+}
+template <>
+long c_network_session_parameter_chunked<s_network_session_parameter_saved_film_game_options>::get_update_payload_size()
+    const
+{
+    return sizeof(s_network_session_parameter_chunked_change_request);
+}
+template <>
+long c_network_session_parameter_chunked<
+    s_network_session_parameter_saved_film_game_options>::get_change_request_payload_size() const
+{
+    return sizeof(s_network_session_parameter_chunked_change_request);
+}
+
+// get_update_payload_size and get_change_request_payload_size of
+// c_generic_network_session_parameter_data<s_network_session_parameter_saved_film_game_options>, folded by the linker (ICF)
+template <>
+long c_generic_network_session_parameter_data<
+    s_network_session_parameter_saved_film_game_options>::get_update_payload_size() const
+{
+    return sizeof(s_network_session_parameter_saved_film_game_options);
+}
+template <>
+long c_generic_network_session_parameter_data<
+    s_network_session_parameter_saved_film_game_options>::get_change_request_payload_size() const
+{
+    return sizeof(s_network_session_parameter_saved_film_game_options);
+}
+
+template c_generic_network_session_parameter_data<
+    s_network_session_remote_session_join_data>::c_generic_network_session_parameter_data();
+
+template <> void c_generic_network_session_parameter_data<s_network_session_remote_session_join_data>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_network_session_remote_session_join_data>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_remote_session_join_data>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    s_network_session_remote_session_join_data *data = (s_network_session_remote_session_join_data *)payload;
+    memcpy(data, &m_data, sizeof(*data));
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_network_session_remote_session_join_data>::handle_update_payload(
+    const void *payload)
+{
+    const s_network_session_remote_session_join_data *data =
+        (const s_network_session_remote_session_join_data *)payload;
+    memcpy(&m_data, data, sizeof(m_data));
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_remote_session_join_data>::get_change_request_payload(
+    long payload_size, void *payload) const
+{
+    s_network_session_remote_session_join_data *data = (s_network_session_remote_session_join_data *)payload;
+    memcpy(data, &m_requested_data, sizeof(*data));
+}
+
+template <>
+long c_generic_network_session_parameter_data<s_network_session_remote_session_join_data>::get_update_payload_size()
+    const
+{
+    return sizeof(s_network_session_remote_session_join_data);
+}
+template <>
+long c_generic_network_session_parameter_data<
+    s_network_session_remote_session_join_data>::get_change_request_payload_size() const
+{
+    return sizeof(s_network_session_remote_session_join_data);
+}
+
+template <>
+bool c_generic_network_session_parameter_data<
+    s_network_session_remote_session_join_data>::handle_change_request_payload(const void *payload)
+{
+    const s_network_session_remote_session_join_data *data =
+        (const s_network_session_remote_session_join_data *)payload;
+    if (memcmp(&m_data, data, sizeof(m_data)) != 0 || !get_allowed())
+    {
+        memcpy(&m_data, data, sizeof(m_data));
+        set_update_required();
+    }
+    return true;
+}
+
+template <> void c_generic_network_session_parameter_data<s_matchmaking_single_hopper_statistics>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_parameter_session_size>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    *(s_network_session_parameter_session_size *)payload = m_data;
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_parameter_session_size>::get_change_request_payload(
+    long payload_size, void *payload) const
+{
+    *(s_network_session_parameter_session_size *)payload = m_requested_data;
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_matchmaking_single_hopper_statistics>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_matchmaking_single_hopper_statistics>::handle_update_payload(
+    const void *payload)
+{
+    const s_matchmaking_single_hopper_statistics *data = (const s_matchmaking_single_hopper_statistics *)payload;
+    m_data = *data;
+    return true;
+}
+
+template <> void c_generic_network_session_parameter_data<s_matchmaking_single_tip>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_matchmaking_single_tip>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_matchmaking_single_tip>::get_update_payload(long peer_index,
+                                                                                            void *payload) const
+{
+    memcpy(payload, &m_data, sizeof(m_data));
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_matchmaking_single_tip>::handle_update_payload(const void *payload)
+{
+    const s_matchmaking_single_tip *data = (const s_matchmaking_single_tip *)payload;
+    memcpy(&m_data, data, sizeof(m_data));
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_matchmaking_single_tip>::get_change_request_payload(long payload_size,
+                                                                                                    void *payload) const
+{
+    memcpy(payload, &m_requested_data, sizeof(m_requested_data));
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_network_session_parameter_map>::handle_change_request_payload(
+    const void *payload)
+{
+    const s_network_session_parameter_map *data = (const s_network_session_parameter_map *)payload;
+    if (memcmp(&m_data, data, sizeof(m_data)) != 0 || !get_allowed())
+    {
+        memcpy(&m_data, data, sizeof(m_data));
+        m_flags |= 1;
+        unsigned char *checksum = (unsigned char *)&m_peers_updated;
+        int count = sizeof(m_peers_updated);
+        do
+        {
+            *checksum++ = 0;
+        } while (--count != 0);
+        notify_set_update_required();
+    }
+    return true;
+}
+
+template <> void c_generic_network_session_parameter_data<unsigned __int64>::notify_clear()
+{
+    clear_internal();
+}
+
+template <> void c_generic_network_session_parameter_data<unsigned __int64>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+void c_generic_network_session_parameter_data<unsigned __int64>::get_update_payload(long peer_index,
+                                                                                    void *payload) const
+{
+    unsigned __int64 *data = (unsigned __int64 *)payload;
+    *data = m_data;
+}
+
+template <> bool c_generic_network_session_parameter_data<unsigned __int64>::handle_update_payload(const void *payload)
+{
+    const unsigned __int64 *data = (const unsigned __int64 *)payload;
+    m_data = *data;
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<unsigned __int64>::get_change_request_payload(long payload_size,
+                                                                                            void *payload) const
+{
+    unsigned __int64 *data = (unsigned __int64 *)payload;
+    *data = m_requested_data;
+}
+
+template <>
+void c_generic_network_session_parameter_data<e_network_game_privacy>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <> long c_generic_network_session_parameter_data<e_gui_game_mode>::get_update_payload_size() const
+{
+    return sizeof(e_gui_game_mode);
+}
+
+template <> void c_generic_network_session_parameter_data<e_gui_game_mode>::notify_clear()
+{
+    clear_internal();
+}
+
+template <> void c_generic_network_session_parameter_data<short>::notify_clear()
+{
+    clear_internal();
+}
+
+template <> void c_generic_network_session_parameter_data<short>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+void c_generic_network_session_parameter_data<short>::get_update_payload(long peer_index, void *payload) const
+{
+    short *data = (short *)payload;
+    *data = m_data;
+}
+
+template <> long c_generic_network_session_parameter_data<short>::get_update_payload_size() const
+{
+    return sizeof(short);
+}
+
+template <> bool c_generic_network_session_parameter_data<short>::handle_update_payload(const void *payload)
+{
+    const short *data = (const short *)payload;
+    m_data = *data;
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<short>::get_change_request_payload(long payload_size, void *payload) const
+{
+    short *data = (short *)payload;
+    *data = m_requested_data;
+}
+
+template <> void c_generic_network_session_parameter_data<s_network_ui_state>::notify_clear()
+{
+    clear_internal();
+}
+
+template <> void c_generic_network_session_parameter_data<bool>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_network_ui_state>::handle_update_payload(const void *payload)
+{
+    const s_network_ui_state *data = (const s_network_ui_state *)payload;
+    m_data = *data;
+    return true;
+}
+
+long network_session_parameters_get_block536_size()
+{
+    return 536;
+}
+
+long network_session_parameters_get_block432_size()
+{
+    return 432;
+}
+
+template <> void c_generic_network_session_parameter_data<s_replicated_life_cycle_matchmaking_progress>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_replicated_life_cycle_matchmaking_progress>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_replicated_life_cycle_matchmaking_progress>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    *(s_replicated_life_cycle_matchmaking_progress *)payload = m_data;
+}
+
+template <>
+bool c_generic_network_session_parameter_data<s_replicated_life_cycle_matchmaking_progress>::handle_update_payload(
+    const void *payload)
+{
+    m_data = *(const s_replicated_life_cycle_matchmaking_progress *)payload;
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_replicated_life_cycle_matchmaking_progress>::get_change_request_payload(
+    long payload_size, void *payload) const
+{
+    *(s_replicated_life_cycle_matchmaking_progress *)payload = m_requested_data;
+}
+
+template <>
+bool c_generic_network_session_parameter_data<
+    s_replicated_life_cycle_matchmaking_progress>::handle_change_request_payload(const void *payload)
+{
+    const s_replicated_life_cycle_matchmaking_progress *data =
+        (const s_replicated_life_cycle_matchmaking_progress *)payload;
+    if (memcmp(&m_data, data, sizeof(m_data)) != 0 || !get_allowed())
+    {
+        m_data = *data;
+        set_update_required();
+    }
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_replicated_life_cycle_matchmaking_progress_search_criteria>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_replicated_life_cycle_matchmaking_progress_search_criteria>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_replicated_life_cycle_matchmaking_progress_search_criteria>::get_update_payload(long peer_index,
+                                                                                      void *payload) const
+{
+    *(s_replicated_life_cycle_matchmaking_progress_search_criteria *)payload = m_data;
+}
+
+long network_session_parameters_get_block36_size()
+{
+    return 36;
+}
+
+template <>
+bool c_generic_network_session_parameter_data<
+    s_replicated_life_cycle_matchmaking_progress_search_criteria>::handle_update_payload(const void *payload)
+{
+    m_data = *(const s_replicated_life_cycle_matchmaking_progress_search_criteria *)payload;
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_replicated_life_cycle_matchmaking_progress_search_criteria>::get_change_request_payload(long payload_size,
+                                                                                              void *payload) const
+{
+    *(s_replicated_life_cycle_matchmaking_progress_search_criteria *)payload = m_requested_data;
+}
+
+template <>
+bool c_generic_network_session_parameter_data<
+    s_replicated_life_cycle_matchmaking_progress_search_criteria>::handle_change_request_payload(const void *payload)
+{
+    const s_replicated_life_cycle_matchmaking_progress_search_criteria *data =
+        (const s_replicated_life_cycle_matchmaking_progress_search_criteria *)payload;
+    if (memcmp(&m_data, data, sizeof(m_data)) != 0 || !get_allowed())
+    {
+        m_data = *data;
+        set_update_required();
+    }
+    return true;
+}
+
+template <>
+bool c_generic_network_session_parameter_data<e_network_game_simulation_protocol>::handle_update_payload(
+    const void *payload)
+{
+    const e_network_game_simulation_protocol *data = (const e_network_game_simulation_protocol *)payload;
+    m_data = *data;
+    return true;
+}
+
+template <> void c_network_session_parameter_chunked<s_network_session_parameter_map_variant>::clear_internal()
+{
+    reset_chunks();
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_saved_film_game_options>::clear_internal()
+{
+    reset_chunks();
+}
+
+template <>
+long c_generic_network_session_parameter_data<s_saved_film_description>::get_change_request_payload_size() const
+{
+    // Return a fixed payload size that does not depend on the description layout.
+    return 0x242;
+}
+
+extern "C" int network_session_parameters_get_matchmaking_progress_size(void)
+{
+    return sizeof(s_replicated_life_cycle_matchmaking_progress);
+}
+
+template <>
+long c_generic_network_session_parameter_data<
+    s_network_session_parameter_countdown_timer>::get_change_request_payload_size() const
+{
+    return sizeof(s_network_session_parameter_countdown_timer);
+}
+
+/* Clear helpers for cached player entries; each helper reads the fields of its own object
+   (the March 2007 dev build has none of these functions). Cache-slot functions share one helper. */
+static __forceinline void
+network_session_parameters_configuration_clear(s_player_configuration_from_host *configuration)
+{
+    memset(configuration, 0, sizeof(*configuration));
+    configuration->user_team_index = -1;
+    configuration->team_index = -1;
+}
+static __forceinline void network_session_parameters_entry_clear(game_player_options *entry)
+{
+    memset(&entry->configuration.client, 0, sizeof(entry->configuration.client));
+    network_session_parameters_configuration_clear(&entry->configuration.host);
+}
+
+template c_network_session_parameter_chunked<
+    s_network_session_parameter_saved_film_game_options>::c_network_session_parameter_chunked();
+
+template <>
+void c_network_session_parameter_chunked<
+    s_network_session_parameter_saved_film_game_options>::notify_update_payload_sent_to_peer(long peer_index)
+{
+    m_peer_chunk_indices[peer_index] += 1;
+}
+
+template <>
+void c_network_session_parameter_chunked<
+    s_network_session_parameter_saved_film_game_options>::notify_change_request_payload_sent()
+{
+    m_change_request_chunk_index += 1;
+}
+
+template <>
+bool c_network_session_parameter_chunked<
+    s_network_session_parameter_saved_film_game_options>::can_set_peer_no_longer_requires_update(long peer_index)
+{
+    return m_peer_chunk_indices[peer_index] == m_update_chunk_count - 1;
+}
+
+template <>
+bool c_network_session_parameter_chunked<
+    s_network_session_parameter_saved_film_game_options>::can_clear_change_request_desired()
+{
+    return m_change_request_chunk_index == m_transmit_chunk_count - 1;
+}
+
+template <>
+void c_network_session_parameter_chunked<s_network_session_parameter_saved_film_game_options>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    s_network_session_parameter_chunked_change_request *update =
+        (s_network_session_parameter_chunked_change_request *)payload;
+    if (m_update_chunk_count <= 0)
+        return;
+    if (m_update_size <= 0)
+        return;
+    update->chunk_index = m_peer_chunk_indices[peer_index] + 1;
+    if (update->chunk_index == 0)
+    {
+        update->chunk_count = m_update_chunk_count;
+        update->transmit_size = m_update_size;
+        update->transmit_checksum = m_update_checksum;
+    }
+    long chunk_size = k_network_session_parameter_chunk_size;
+    long offset = update->chunk_index * k_network_session_parameter_chunk_size;
+    const char *chunk = m_update_data + offset;
+    if (update->chunk_index == m_update_chunk_count - 1)
+        chunk_size = m_update_size - offset;
+    memcpy(update->chunk_data, chunk, chunk_size);
+}
+
+template <>
+void c_network_session_parameter_chunked<
+    s_network_session_parameter_saved_film_game_options>::notify_set_update_required()
+{
+    c_bitstream encoded_update;
+    network_session_parameters_initialize_bitstream(&encoded_update, (unsigned char *)m_update_data,
+                                                    sizeof(m_update_data));
+    encoded_update.begin_writing();
+    encode_update(&encoded_update, &m_data);
+    encoded_update.finish_writing(NULL);
+    if (encoded_update.error_occurred())
+    {
+        this->get_session_description();
+        m_update_size = -1;
+        m_update_chunk_count = -1;
+        m_update_checksum = 0xffffffff;
+    }
+    else
+    {
+        m_update_size = encoded_update.get_space_used_in_bytes();
+        m_update_chunk_count = get_chunk_count_by_buffer_size(m_update_size, k_network_session_parameter_chunk_size);
+        m_update_checksum = 0xffffffff;
+        m_update_checksum = crc_checksum_buffer(m_update_checksum, m_update_data, m_update_size);
+        for (long peer_index = 0; peer_index < 16; peer_index++)
+            m_peer_chunk_indices[peer_index] = -1;
+    }
+}
+
+template <>
+void c_network_session_parameter_chunked<
+    s_network_session_parameter_saved_film_game_options>::notify_set_change_request()
+{
+    c_bitstream encoded_change_request;
+    network_session_parameters_initialize_bitstream(&encoded_change_request, (unsigned char *)m_transmit_data,
+                                                    sizeof(m_transmit_data));
+    encoded_change_request.begin_writing();
+    encode_change_request(&encoded_change_request, &m_requested_data);
+    encoded_change_request.finish_writing(NULL);
+    if (encoded_change_request.error_occurred())
+    {
+        m_transmit_size = -1;
+        m_transmit_chunk_count = -1;
+        m_transmit_checksum = 0xffffffff;
+    }
+    else
+    {
+        m_transmit_size = encoded_change_request.get_space_used_in_bytes();
+        m_transmit_chunk_count =
+            get_chunk_count_by_buffer_size(m_transmit_size, k_network_session_parameter_chunk_size);
+        m_transmit_checksum = 0xffffffff;
+        m_transmit_checksum = crc_checksum_buffer(m_transmit_checksum, m_transmit_data, m_transmit_size);
+        m_change_request_chunk_index = -1;
+    }
+}
+
+template <>
+bool c_network_session_parameter_chunked<s_network_session_parameter_saved_film_game_options>::handle_update_payload(
+    const void *payload)
+{
+    const s_network_session_parameter_chunked_change_request *update =
+        (const s_network_session_parameter_chunked_change_request *)payload;
+    bool success = false;
+    bool valid = false;
+
+    if (update->chunk_index == 0)
+    {
+        if (update->chunk_count > 0 && update->chunk_count <= m_maximum_chunk_count && update->transmit_size > 0 &&
+            (unsigned long)update->transmit_size <= sizeof(m_update_data))
+        {
+            m_update_chunk_count = update->chunk_count;
+            m_update_size = update->transmit_size;
+            m_update_checksum = update->transmit_checksum;
+            valid = true;
+        }
+    }
+    else if (update->chunk_index >= 0 && update->chunk_index < m_update_chunk_count &&
+             update->chunk_index == m_received_update_chunk_index + 1)
+    {
+        valid = true;
+    }
+
+    if (valid)
+    {
+        long chunk_size = 0;
+        char *chunk_destination = network_session_parameters_get_chunk_offset_by_chunk_index(
+            m_update_data, sizeof(m_update_data), m_update_size, update->chunk_index, m_update_chunk_count,
+            k_network_session_parameter_chunk_size, &chunk_size);
+
+        memcpy(chunk_destination, update->chunk_data, chunk_size);
+        m_received_update_chunk_index = update->chunk_index;
+        success = true;
+
+        if (update->chunk_index == m_update_chunk_count - 1)
+        {
+            unsigned long checksum = network_session_parameters_crc_new();
+            checksum = crc_checksum_buffer(checksum, m_update_data, m_update_size);
+            if (checksum != m_update_checksum)
+            {
+                success = false;
+            }
+            else
+            {
+                c_bitstream packet;
+                bitstream_initialize(&packet, (const unsigned char *)m_update_data, m_update_size);
+                s_network_session_parameter_saved_film_game_options decoded_data;
+                memset(&decoded_data, 0, sizeof(decoded_data));
+                packet.begin_reading();
+                success = decode_update(&packet, &decoded_data);
+                if (success)
+                    m_data = decoded_data;
+            }
+        }
+    }
+
+    if (!success)
+    {
+        m_update_checksum = 0xffffffff;
+        m_update_chunk_count = -1;
+        m_update_size = -1;
+        m_received_update_chunk_index = -1;
+    }
+
+    return success;
+}
+
+template <>
+bool c_network_session_parameter_chunked<
+    s_network_session_parameter_saved_film_game_options>::handle_change_request_payload(const void *payload)
+{
+    const s_network_session_parameter_chunked_change_request *request =
+        (const s_network_session_parameter_chunked_change_request *)payload;
+    bool success = false;
+    bool valid = false;
+
+    if (request->chunk_index == 0)
+    {
+        if (request->chunk_count > 0 && request->chunk_count <= m_maximum_chunk_count && request->transmit_size > 0)
+        {
+            m_transmit_chunk_count = request->chunk_count;
+            m_transmit_size = request->transmit_size;
+            m_transmit_checksum = request->transmit_checksum;
+            valid = true;
+        }
+    }
+    else if (request->chunk_index >= 0 && request->chunk_index < m_transmit_chunk_count &&
+             request->chunk_index == m_received_change_request_chunk_index + 1)
+    {
+        valid = true;
+    }
+
+    if (valid)
+    {
+        long chunk_size = 0;
+        char *chunk_destination = network_session_parameters_get_chunk_offset_by_chunk_index(
+            m_transmit_data, sizeof(m_transmit_data), m_transmit_size, request->chunk_index, m_transmit_chunk_count,
+            k_network_session_parameter_chunk_size, &chunk_size);
+
+        memcpy(chunk_destination, request->chunk_data, chunk_size);
+        m_received_change_request_chunk_index = request->chunk_index;
+        success = true;
+
+        if (request->chunk_index == m_transmit_chunk_count - 1)
+        {
+            unsigned long checksum = network_session_parameters_crc_new();
+            checksum = crc_checksum_buffer(checksum, m_transmit_data, m_transmit_size);
+            if (checksum != m_transmit_checksum)
+            {
+                success = false;
+            }
+            else
+            {
+                c_bitstream packet;
+                bitstream_initialize(&packet, (const unsigned char *)m_transmit_data, m_transmit_size);
+                s_network_session_parameter_saved_film_game_options decoded_data;
+                memset(&decoded_data, 0, sizeof(decoded_data));
+                packet.begin_reading();
+                success = decode_change_request(&packet, &decoded_data);
+                packet.finish_reading();
+                if (success)
+                {
+                    if (memcmp(&m_data, &decoded_data, sizeof(decoded_data)) != 0 || !get_allowed())
+                    {
+                        m_data = decoded_data;
+                        set_update_required();
+                    }
+                }
+            }
+        }
+    }
+
+    if (!success)
+    {
+        m_transmit_checksum = 0xffffffff;
+        m_received_change_request_chunk_index = -1;
+        m_transmit_chunk_count = -1;
+        m_transmit_size = -1;
+    }
+
+    return success;
+}
+
+template <>
+void c_network_session_parameter_chunked<
+    s_network_session_parameter_saved_film_game_options>::get_change_request_payload(long change_request_size,
+                                                                                     void *payload) const
+{
+    s_network_session_parameter_chunked_change_request *request =
+        (s_network_session_parameter_chunked_change_request *)payload;
+    if (m_transmit_chunk_count <= 0)
+        return;
+    if (m_transmit_size <= 0)
+        return;
+    request->chunk_index = m_change_request_chunk_index + 1;
+    if (request->chunk_index == 0)
+    {
+        request->chunk_count = m_transmit_chunk_count;
+        request->transmit_size = m_transmit_size;
+        request->transmit_checksum = m_transmit_checksum;
+    }
+    long chunk_size = k_network_session_parameter_chunk_size;
+    long offset = request->chunk_index * k_network_session_parameter_chunk_size;
+    const char *chunk = m_transmit_data + offset;
+    if (request->chunk_index == m_transmit_chunk_count - 1)
+        chunk_size = m_transmit_size - offset;
+    memcpy(request->chunk_data, chunk, chunk_size);
+}
+
+template <>
+bool c_network_session_parameter_chunked<
+    s_network_session_parameter_saved_film_game_options>::parameter_data_ready_for_consumption() const
+{
+    bool result = false;
+    if (m_received_update_chunk_index != -1 && m_update_chunk_count != -1 && m_update_size != -1 &&
+        m_received_update_chunk_index == m_update_chunk_count - 1)
+        result = true;
+    return result;
+}
+
+template <>
+inline void
+c_generic_network_session_parameter_data<s_network_session_parameter_saved_film_game_options>::notify_clear()
+{
+    clear_internal();
+}
+
+template <>
+inline void c_generic_network_session_parameter_data<
+    s_network_session_parameter_saved_film_game_options>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+template <>
+void c_generic_network_session_parameter_data<s_network_session_parameter_saved_film_game_options>::get_update_payload(
+    long peer_index, void *payload) const
+{
+    s_network_session_parameter_saved_film_game_options *data =
+        (s_network_session_parameter_saved_film_game_options *)payload;
+    memcpy(data, &m_data, sizeof(*data));
+}
+
+template <>
+bool c_generic_network_session_parameter_data<
+    s_network_session_parameter_saved_film_game_options>::handle_update_payload(const void *payload)
+{
+    const s_network_session_parameter_saved_film_game_options *data =
+        (const s_network_session_parameter_saved_film_game_options *)payload;
+    memcpy(&m_data, data, sizeof(m_data));
+    return true;
+}
+
+template <>
+void c_generic_network_session_parameter_data<
+    s_network_session_parameter_saved_film_game_options>::get_change_request_payload(long payload_size,
+                                                                                     void *payload) const
+{
+    s_network_session_parameter_saved_film_game_options *data =
+        (s_network_session_parameter_saved_film_game_options *)payload;
+    memcpy(data, &m_requested_data, sizeof(*data));
+}
+
+template <>
+bool c_generic_network_session_parameter_data<
+    s_network_session_parameter_saved_film_game_options>::handle_change_request_payload(const void *payload)
+{
+    const s_network_session_parameter_saved_film_game_options *data =
+        (const s_network_session_parameter_saved_film_game_options *)payload;
+    if (memcmp(&m_data, data, sizeof(m_data)) != 0 || !get_allowed())
+    {
+        memcpy(&m_data, data, sizeof(m_data));
+        set_update_required();
+    }
+    return true;
+}
+
+extern "C" s_network_session_parameter_initial_participants *
+network_session_parameters_clear_entries(s_network_session_parameter_initial_participants *participants)
+{
+    game_player_options *entry = participants->player_options;
+    int count = 16;
+    while (--count >= 0)
+    {
+        network_session_parameters_entry_clear(entry);
+        entry++;
+    }
+    return participants;
+}
+
+extern "C" bool network_session_parameters_decode_update_message(c_bitstream *bitstream,
+                                                                 s_network_message_parameters_update *update_message)
+{
+    bool success = true;
+    update_message->initial_update = bitstream->read_bool("initial-update");
+    bitstream->read_raw_data("session-id", &update_message->session_id, 64);
+    bitstream->read_raw_data("cleared-parameters", &update_message->cleared_parameters, 64);
+    bitstream->read_raw_data("updated-parameters", &update_message->updated_parameters, 64);
+    unsigned char *parameter_payload = update_message->payload;
+    long parameter_total_size = 0;
+    for (long parameter_type = 0; parameter_type < 47; parameter_type++)
+    {
+        if (update_message->updated_parameters & (1ui64 << parameter_type))
+        {
+            long parameter_update_size = g_network_session_parameter_message_types->get_update_size(parameter_type);
+            long parameter_update_storage_size = parameter_update_size + sizeof(void *);
+            s_parameter_update *parameter = (s_parameter_update *)parameter_payload;
+            parameter->data = parameter + 1;
+            success = success && g_network_session_parameter_message_types->decode_update(
+                                     parameter_type, bitstream, parameter->data, parameter_update_size);
+            parameter->data = 0;
+            if (success)
+            {
+                parameter_payload += parameter_update_storage_size;
+                parameter_total_size += parameter_update_storage_size;
+            }
+            else
+            {
+                break;
+            }
+        }
+    }
+    success = success && !bitstream->error_occurred();
+    return success;
+}
+
+// Shared default implementations for the parameter callbacks.
+template <typename t_type>
+void c_generic_network_session_parameter_data<t_type>::notify_reset_peer_state(long peer_index)
+{
+}
+template <typename t_type> void c_generic_network_session_parameter_data<t_type>::notify_clear()
+{
+    clear_internal();
+}
+template <typename t_type>
+void c_generic_network_session_parameter_data<t_type>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+
+bool c_network_session_parameter_ui_game_mode::handle_change_request_payload(const void *payload)
+{
+    return set(*(const e_gui_game_mode *)payload);
+}
+
+void c_network_session_parameter_game_variant::encode_change_request(
+    c_bitstream *packet, const s_network_session_parameter_game_variant *variant)
+{
+    packet->write_bool("variant-valid", variant->valid);
+    if (variant->valid)
+    {
+        variant->game_variant.encode(packet);
+    }
+}
+
+bool c_network_session_parameter_game_variant::decode_update(c_bitstream *packet,
+                                                             s_network_session_parameter_game_variant *variant)
+{
+    bool success = true;
+    variant->valid = packet->read_bool("variant-valid");
+    if (variant->valid)
+    {
+        success = success && game_variant_decode(&variant->game_variant, packet);
+        success = success && variant_valid(&variant->game_variant);
+    }
+    else
+    {
+        memset(&variant->game_variant, 0, sizeof(variant->game_variant));
+    }
+    return success && !packet->error_occurred();
+}
+
+void c_network_session_parameter_saved_film_game_options::encode_update(
+    c_bitstream *stream, const s_network_session_parameter_saved_film_game_options *values)
+{
+    stream->write_integer("length-in-ticks", values->length_in_ticks, 32);
+    stream->write_integer("start-ticks", values->start_ticks, 32);
+    game_options_encode(stream, &values->options);
+}
+
+void c_network_session_parameter_saved_film_game_options::encode_change_request(
+    c_bitstream *stream, const s_network_session_parameter_saved_film_game_options *values)
+{
+    stream->write_integer("length-in-ticks", values->length_in_ticks, 32);
+    stream->write_integer("start-ticks", values->start_ticks, 32);
+    game_options_encode(stream, &values->options);
+}
+
+bool c_network_session_parameter_saved_film_game_options::decode_update(
+    c_bitstream *stream, s_network_session_parameter_saved_film_game_options *values)
+{
+    values->length_in_ticks = stream->read_integer("length-in-ticks", 32);
+    values->start_ticks = stream->read_integer("start-ticks", 32);
+    bool result = true;
+    unsigned char decoded = game_options_decode(stream, &values->options);
+    result = result && decoded != 0;
+    result = result && !stream->error_occurred();
+    return result;
+}
+
+bool c_network_session_parameter_saved_film_game_options::decode_change_request(
+    c_bitstream *stream, s_network_session_parameter_saved_film_game_options *values)
+{
+    values->length_in_ticks = stream->read_integer("length-in-ticks", 32);
+    values->start_ticks = stream->read_integer("start-ticks", 32);
+    bool result = true;
+    unsigned char decoded = game_options_decode(stream, &values->options);
+    result = result && decoded != 0;
+    result = result && !stream->error_occurred();
+    return result;
+}
+
+template <typename t_type>
+__forceinline c_generic_network_session_parameter<t_type>::c_generic_network_session_parameter()
+{
+}
+__forceinline c_network_session_parameter_language::c_network_session_parameter_language() {}
+__forceinline c_network_session_parameter_host_frame_quality::c_network_session_parameter_host_frame_quality() {}
+__forceinline c_network_session_parameter_session_mode::c_network_session_parameter_session_mode() {}
+__forceinline c_network_session_parameter_session_size::c_network_session_parameter_session_size() {}
+__forceinline c_network_session_parameter_ui_game_mode::c_network_session_parameter_ui_game_mode() {}
+__forceinline c_network_session_parameter_initial_participants::c_network_session_parameter_initial_participants() {}
+__forceinline c_network_session_parameter_game_start_status::c_network_session_parameter_game_start_status() {}
+__forceinline c_network_session_parameter_countdown_timer::c_network_session_parameter_countdown_timer() {}
+__forceinline c_network_session_parameter_requested_remote_join_data::
+    c_network_session_parameter_requested_remote_join_data()
+{
+}
+__forceinline c_network_session_parameter_remote_join_data::c_network_session_parameter_remote_join_data() {}
+__forceinline c_network_session_parameter_matchmaking_hopper_list::c_network_session_parameter_matchmaking_hopper_list()
+{
+}
+__forceinline c_network_session_parameter_matchmaking_hopper::c_network_session_parameter_matchmaking_hopper() {}
+__forceinline c_network_session_parameter_matchmaking_rematch_data::
+    c_network_session_parameter_matchmaking_rematch_data()
+{
+}
+__forceinline c_network_session_parameter_matchmaking_hopper_statistics::
+    c_network_session_parameter_matchmaking_hopper_statistics()
+{
+}
+__forceinline c_network_session_parameter_game_variant::c_network_session_parameter_game_variant() {}
+__forceinline c_network_session_parameter_map_variant::c_network_session_parameter_map_variant() {}
+
+c_network_session_parameters::s_network_session_parameters_internal::s_network_session_parameters_internal() {}
+
+extern "C" bool network_session_parameters_decode_change_request_message(c_bitstream *stream,
+                                                                         s_network_message_parameters_request *request)
+{
+    bool success = true;
+    stream->read_raw_data("session-id", &request->session_id, 64);
+    stream->read_raw_data("change-request-parameters", &request->parameter_flags, 64);
+    unsigned char *payload = request->payload;
+    long storage_size = 0;
+    for (long type = 0; type < 47; ++type)
+    {
+        if (request->parameter_flags & (1ui64 << type))
+        {
+            long size = g_network_session_parameter_message_types->get_change_request_size(type);
+            success = success &&
+                      g_network_session_parameter_message_types->decode_change_request(type, stream, payload, size);
+            if (success)
+            {
+                payload += size;
+                storage_size += size;
+            }
+            else
+            {
+                break;
+            }
+        }
+    }
+    success = success && !stream->error_occurred();
+    return success;
+}
+
+void c_network_session_parameters::check_to_send_updates()
+{
+    const c_network_session_membership *membership = m_session->get_session_membership();
+    long local_peer_index = membership->local_peer_index();
+    for (long peer_index = membership->get_first_peer(); peer_index != -1;
+         peer_index = membership->get_next_peer(peer_index))
+    {
+        if (peer_index == local_peer_index)
+            continue;
+        bool connected = membership->get_peer(peer_index)->connection_state >= 4;
+        if (!connected)
+            continue;
+        if (membership->get_peer_needs_reestablishment(peer_index))
+            continue;
+        s_network_message_parameters_update message;
+        message.session_id.key_identifier[0] = 0;
+        for (long i = 1; i < k_transport_secure_identifier_length; i++)
+            message.session_id.key_identifier[i] = 0;
+        memset(&message.initial_update, 0, sizeof(message) - 8);
+        unsigned __int64 update_mask = 0;
+        long update_size = 0;
+        add_parameters_to_update(peer_index, membership->get_peer(peer_index)->connection_state != 8, message.payload,
+                                 sizeof(message.payload), &update_mask, &update_size);
+        if (update_mask == 0)
+            continue;
+        c_network_session *m_session = this->m_session;
+        long channel_index = -1;
+        channel_index = m_session->get_peer_observer_channel(peer_index);
+#ifdef HALO3_BOTS_ENABLED
+        if (channel_index == -1)
+            continue;
+#endif
+        if (!m_observer->observer_channel_connected(m_session->observer_owner(), channel_index))
+            continue;
+        if (m_observer->observer_channel_backlogged(m_session->observer_owner(), channel_index,
+                                                    _network_message_type_parameters_update))
+        {
+            m_observer->observer_channel_set_waiting_on_backlog(m_session->observer_owner(), channel_index,
+                                                                _network_message_type_parameters_update);
+        }
+        else
+        {
+            m_session->get_session_id((s_transport_secure_identifier *)&message.session_id);
+            long peer_bit = 1 << peer_index;
+            message.updated_parameters = update_mask;
+            message.initial_update = (peer_bit & m_peers_reset_mask) == 0;
+            for (long parameter_index = 0; parameter_index < 47; parameter_index++)
+            {
+                if (!m_parameter_interfaces[parameter_index]->get_allowed())
+                    message.cleared_parameters |= 1i64 << parameter_index;
+            }
+            m_observer->observer_channel_send_message(m_session->observer_owner(), channel_index, false,
+                                                      _network_message_type_parameters_update, sizeof(message),
+                                                      &message);
+            m_peers_reset_mask |= peer_bit;
+            for (long parameter_index = 0; parameter_index < 47; parameter_index++)
+            {
+                if ((update_mask & (1i64 << parameter_index)) != 0)
+                {
+                    c_network_session_parameter_base *parameter = m_parameter_interfaces[parameter_index];
+                    parameter->notify_update_sent_to_peer(peer_index);
+                }
+            }
+        }
+    }
+}
+
+// Explicit instantiations of the payload methods for each parameter type.
+template void c_generic_network_session_parameter_data<long>::get_update_payload(long, void *) const;
+template void c_generic_network_session_parameter_data<long>::get_change_request_payload(long, void *) const;
+template bool c_generic_network_session_parameter_data<long>::handle_update_payload(const void *);
+template bool c_generic_network_session_parameter_data<long>::handle_change_request_payload(const void *);
+template void c_generic_network_session_parameter_data<unsigned long>::get_update_payload(long, void *) const;
+template void c_generic_network_session_parameter_data<unsigned long>::get_change_request_payload(long, void *) const;
+template bool c_generic_network_session_parameter_data<unsigned long>::handle_update_payload(const void *);
+template bool c_generic_network_session_parameter_data<unsigned long>::handle_change_request_payload(const void *);
+template void c_generic_network_session_parameter_data<bool>::get_update_payload(long, void *) const;
+template void c_generic_network_session_parameter_data<bool>::get_change_request_payload(long, void *) const;
+template bool c_generic_network_session_parameter_data<bool>::handle_update_payload(const void *);
+template bool c_generic_network_session_parameter_data<bool>::handle_change_request_payload(const void *);
+template void c_generic_network_session_parameter_data<s_network_ui_state>::get_update_payload(long, void *) const;
+template void c_generic_network_session_parameter_data<s_network_ui_state>::get_change_request_payload(long,
+                                                                                                       void *) const;
+template bool c_generic_network_session_parameter_data<s_network_ui_state>::handle_change_request_payload(const void *);
+template void
+c_generic_network_session_parameter_data<s_network_session_privacy_mode>::get_update_payload(long, void *) const;
+template void
+c_generic_network_session_parameter_data<s_network_session_privacy_mode>::get_change_request_payload(long,
+                                                                                                     void *) const;
+template bool
+c_generic_network_session_parameter_data<s_network_session_privacy_mode>::handle_update_payload(const void *);
+template bool
+c_generic_network_session_parameter_data<s_network_session_privacy_mode>::handle_change_request_payload(const void *);
+template void
+c_generic_network_session_parameter_data<s_network_session_parameter_saved_film>::get_update_payload(long,
+                                                                                                     void *) const;
+template void
+c_generic_network_session_parameter_data<s_network_session_parameter_saved_film>::get_change_request_payload(
+    long, void *) const;
+template bool
+c_generic_network_session_parameter_data<s_network_session_parameter_saved_film>::handle_update_payload(const void *);
+template bool
+c_generic_network_session_parameter_data<s_network_session_parameter_saved_film>::handle_change_request_payload(
+    const void *);
+template void
+c_generic_network_session_parameter_data<s_game_hopper_picked_game_collection>::get_update_payload(long, void *) const;
+template void
+c_generic_network_session_parameter_data<s_game_hopper_picked_game_collection>::get_change_request_payload(
+    long, void *) const;
+template bool
+c_generic_network_session_parameter_data<s_game_hopper_picked_game_collection>::handle_update_payload(const void *);
+template bool
+c_generic_network_session_parameter_data<s_game_hopper_picked_game_collection>::handle_change_request_payload(
+    const void *);
+template void
+c_generic_network_session_parameter_data<s_network_session_parameter_synchronous_out_of_sync>::get_update_payload(
+    long, void *) const;
+template void c_generic_network_session_parameter_data<
+    s_network_session_parameter_synchronous_out_of_sync>::get_change_request_payload(long, void *) const;
+template bool
+c_generic_network_session_parameter_data<s_network_session_parameter_synchronous_out_of_sync>::handle_update_payload(
+    const void *);
+template bool c_generic_network_session_parameter_data<
+    s_network_session_parameter_synchronous_out_of_sync>::handle_change_request_payload(const void *);
+template void
+c_generic_network_session_parameter_data<s_network_session_parameter_leader_properties>::get_update_payload(
+    long, void *) const;
+template void
+c_generic_network_session_parameter_data<s_network_session_parameter_leader_properties>::get_change_request_payload(
+    long, void *) const;
+template bool
+c_generic_network_session_parameter_data<s_network_session_parameter_leader_properties>::handle_update_payload(
+    const void *);
+template bool
+c_generic_network_session_parameter_data<s_network_session_parameter_leader_properties>::handle_change_request_payload(
+    const void *);
+template void
+c_generic_network_session_parameter_data<s_network_session_parameter_voice_repeater>::get_update_payload(long,
+                                                                                                         void *) const;
+template void
+c_generic_network_session_parameter_data<s_network_session_parameter_voice_repeater>::get_change_request_payload(
+    long, void *) const;
+template bool
+c_generic_network_session_parameter_data<s_network_session_parameter_voice_repeater>::handle_update_payload(
+    const void *);
+template bool
+c_generic_network_session_parameter_data<s_network_session_parameter_voice_repeater>::handle_change_request_payload(
+    const void *);
+template void
+c_generic_network_session_parameter_data<s_network_session_parameter_request_campaign_quit>::get_update_payload(
+    long, void *) const;
+template void
+c_generic_network_session_parameter_data<s_network_session_parameter_request_campaign_quit>::get_change_request_payload(
+    long, void *) const;
+template bool
+c_generic_network_session_parameter_data<s_network_session_parameter_request_campaign_quit>::handle_update_payload(
+    const void *);
+template bool c_generic_network_session_parameter_data<
+    s_network_session_parameter_request_campaign_quit>::handle_change_request_payload(const void *);
+template bool
+c_generic_network_session_parameter_data<s_network_session_parameter_session_size>::handle_update_payload(const void *);
+template bool
+c_generic_network_session_parameter_data<s_network_session_parameter_session_size>::handle_change_request_payload(
+    const void *);
+template void
+c_generic_network_session_parameter_data<s_matchmaking_single_hopper_statistics>::get_update_payload(long,
+                                                                                                     void *) const;
+template void
+c_generic_network_session_parameter_data<s_matchmaking_single_hopper_statistics>::get_change_request_payload(
+    long, void *) const;
+template bool
+c_generic_network_session_parameter_data<s_matchmaking_single_hopper_statistics>::handle_change_request_payload(
+    const void *);
+template void c_generic_network_session_parameter_data<e_gui_game_mode>::get_update_payload(long, void *) const;
+template void c_generic_network_session_parameter_data<e_gui_game_mode>::get_change_request_payload(long, void *) const;
+template bool c_generic_network_session_parameter_data<e_gui_game_mode>::handle_update_payload(const void *);
+template bool c_generic_network_session_parameter_data<e_gui_game_mode>::handle_change_request_payload(const void *);
+template void c_generic_network_session_parameter_data<e_campaign_difficulty_level>::get_update_payload(long,
+                                                                                                        void *) const;
+template void
+c_generic_network_session_parameter_data<e_campaign_difficulty_level>::get_change_request_payload(long, void *) const;
+template bool
+c_generic_network_session_parameter_data<e_campaign_difficulty_level>::handle_update_payload(const void *);
+template bool
+c_generic_network_session_parameter_data<e_campaign_difficulty_level>::handle_change_request_payload(const void *);
+template void
+c_generic_network_session_parameter_data<e_network_game_simulation_protocol>::get_update_payload(long, void *) const;
+template void
+c_generic_network_session_parameter_data<e_network_game_simulation_protocol>::get_change_request_payload(long,
+                                                                                                         void *) const;
+template bool
+c_generic_network_session_parameter_data<e_network_game_simulation_protocol>::handle_change_request_payload(
+    const void *);
+template void
+c_generic_network_session_parameter_data<e_matchmaking_search_preference>::get_update_payload(long, void *) const;
+template void
+c_generic_network_session_parameter_data<e_matchmaking_search_preference>::get_change_request_payload(long,
+                                                                                                      void *) const;
+template bool
+c_generic_network_session_parameter_data<e_matchmaking_search_preference>::handle_update_payload(const void *);
+template bool
+c_generic_network_session_parameter_data<e_matchmaking_search_preference>::handle_change_request_payload(const void *);
+template void c_generic_network_session_parameter_data<e_network_game_start_mode>::get_update_payload(long,
+                                                                                                      void *) const;
+template void
+c_generic_network_session_parameter_data<e_network_game_start_mode>::get_change_request_payload(long, void *) const;
+template bool c_generic_network_session_parameter_data<e_network_game_start_mode>::handle_update_payload(const void *);
+template bool
+c_generic_network_session_parameter_data<e_network_game_start_mode>::handle_change_request_payload(const void *);
+template bool c_generic_network_session_parameter_data<short>::handle_change_request_payload(const void *);
+template bool c_generic_network_session_parameter_data<unsigned __int64>::handle_change_request_payload(const void *);
+template <> void c_generic_network_session_parameter_data<s_network_session_privacy_mode>::notify_clear()
+{
+    clear_internal();
+}
+template <>
+void c_generic_network_session_parameter_data<s_network_session_privacy_mode>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+template <> void c_generic_network_session_parameter_data<s_network_session_parameter_saved_film>::notify_clear()
+{
+    clear_internal();
+}
+template <>
+void c_generic_network_session_parameter_data<
+    s_network_session_parameter_saved_film>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+template <> void c_generic_network_session_parameter_data<s_game_hopper_picked_game_collection>::notify_clear()
+{
+    clear_internal();
+}
+template <>
+void c_generic_network_session_parameter_data<
+    s_game_hopper_picked_game_collection>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}
+template <> void c_generic_network_session_parameter_data<s_network_session_parameter_leader_properties>::notify_clear()
+{
+    clear_internal();
+}
+template <>
+void c_generic_network_session_parameter_data<
+    s_network_session_parameter_leader_properties>::notify_transition_state_to_become_host()
+{
+    memset(&m_requested_data, 0, sizeof(m_requested_data));
+}

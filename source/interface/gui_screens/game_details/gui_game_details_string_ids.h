@@ -1,0 +1,95 @@
+#ifndef INTERFACE_GUI_SCREENS_GAME_DETAILS_GUI_GAME_DETAILS_STRING_IDS_H
+#define INTERFACE_GUI_SCREENS_GAME_DETAILS_GUI_GAME_DETAILS_STRING_IDS_H
+
+#include "tag_files/string_id_defines.h"
+
+// String ids the game details screen names its widgets, lists, columns and
+// list items by; each is named after its string in the cache string table.
+enum e_game_details_string_id
+{
+    _game_details_string_value = STRING_ID(global, value),
+    _game_details_string_name = STRING_ID(global, name),
+    _game_details_string_matchmaking = STRING_ID(gui, matchmaking),
+    _game_details_string_campaign = STRING_ID(gui, campaign),
+    _game_details_string_coop = STRING_ID(gui, coop),
+    _game_details_string_custom_game = STRING_ID(gui, custom_game),
+    _game_details_string_mapeditor = STRING_ID(gui, mapeditor),
+    _game_details_string_theater = STRING_ID(gui, theater),
+    _game_details_string_player_select = STRING_ID(gui, player_select),
+    _game_details_string_scoreboard_player_select = STRING_ID(gui, scoreboard_player_select),
+    _game_details_string_base_color = STRING_ID(gui, base_color),
+    _game_details_string_connection_quality = STRING_ID(gui, connection_quality),
+    _game_details_string_game_details_menu = STRING_ID(gui, game_details_menu),
+    _game_details_string_game_details_info = STRING_ID(gui, game_details_info),
+    _game_details_string_joinable_yes = STRING_ID(gui, joinable_yes),
+    _game_details_string_joinable_no = STRING_ID(gui, joinable_no),
+    _game_details_string_party_leader_emblem = STRING_ID(gui, party_leader_emblem),
+    _game_details_string_options_list = STRING_ID(gui, options_list),
+    _game_details_string_option_join = STRING_ID(gui, option_join),
+    _game_details_string_option_invite = STRING_ID(gui, option_invite),
+    _game_details_string_option_cantinvite = STRING_ID(gui, option_cantinvite),
+    _game_details_string_option_message = STRING_ID(gui, option_message),
+    _game_details_string_party_leader_heading = STRING_ID(gui, party_leader_heading),
+    _game_details_string_party_leader_info = STRING_ID(gui, party_leader_info),
+    _game_details_string_mode_heading = STRING_ID(gui, mode_heading),
+    _game_details_string_mode_info = STRING_ID(gui, mode_info),
+    _game_details_string_status_heading = STRING_ID(gui, status_heading),
+    _game_details_string_status_info = STRING_ID(gui, status_info),
+    _game_details_string_level_heading = STRING_ID(gui, level_heading),
+    _game_details_string_level_info = STRING_ID(gui, level_info),
+    _game_details_string_difficulty_heading = STRING_ID(gui, difficulty_heading),
+    _game_details_string_difficulty_info = STRING_ID(gui, difficulty_info),
+    _game_details_string_film_heading = STRING_ID(gui, film_heading),
+    _game_details_string_film_info = STRING_ID(gui, film_info),
+    _game_details_string_playlist_heading = STRING_ID(gui, playlist_heading),
+    _game_details_string_playlist_info = STRING_ID(gui, playlist_info),
+    _game_details_string_time_remaining_heading = STRING_ID(gui, time_remaining_heading),
+    _game_details_string_time_remaining_info = STRING_ID(gui, time_remaining_info),
+    _game_details_string_score_to_win_heading = STRING_ID(gui, score_to_win_heading),
+    _game_details_string_score_to_win_info = STRING_ID(gui, score_to_win_info),
+    _game_details_string_leading_score_heading = STRING_ID(gui, leading_score_heading),
+    _game_details_string_leading_score_info = STRING_ID(gui, leading_score_info),
+    _game_details_string_game_heading = STRING_ID(gui, game_heading),
+    _game_details_string_game_info = STRING_ID(gui, game_info),
+    _game_details_string_game_variant_heading = STRING_ID(gui, game_variant_heading),
+    _game_details_string_game_variant_info = STRING_ID(gui, game_variant_info),
+    _game_details_string_map_heading = STRING_ID(gui, map_heading),
+    _game_details_string_map_info = STRING_ID(gui, map_info),
+    _game_details_string_map_variant_heading = STRING_ID(gui, map_variant_heading),
+    _game_details_string_map_variant_info = STRING_ID(gui, map_variant_info),
+    _game_details_string_teams_heading = STRING_ID(gui, teams_heading),
+    _game_details_string_teams_info = STRING_ID(gui, teams_info),
+    _game_details_string_status_info_editing_map = STRING_ID(gui, status_info_editing_map),
+    _game_details_string_status_info_watching_a_film = STRING_ID(gui, status_info_watching_a_film),
+    _game_details_string_teams_info_none = STRING_ID(gui, teams_info_none),
+    _game_details_string_status_info_leaving = STRING_ID(gui, status_info_leaving),
+    _game_details_string_status_info_game_in_progress = STRING_ID(gui, status_info_game_in_progress),
+    _game_details_string_status_info_in_pregame_lobby = STRING_ID(gui, status_info_in_pregame_lobby),
+    _game_details_string_status_info_in_postgame_lobby = STRING_ID(gui, status_info_in_postgame_lobby),
+    _game_details_string_status_info_matchmaking = STRING_ID(gui, status_info_matchmaking),
+    _game_details_string_playlist_unknown = STRING_ID(gui, playlist_unknown),
+    _game_details_string_roster = STRING_ID(gui, roster),
+};
+
+// Rows of the game details info list, in the order of their heading strings.
+enum e_game_details_info_row
+{
+    _game_details_info_row_party_leader = 0,
+    _game_details_info_row_mode,
+    _game_details_info_row_status,
+    _game_details_info_row_level,
+    _game_details_info_row_difficulty,
+    _game_details_info_row_film,
+    _game_details_info_row_playlist,
+    _game_details_info_row_time_remaining,
+    _game_details_info_row_score_to_win,
+    _game_details_info_row_leading_score,
+    _game_details_info_row_game,
+    _game_details_info_row_game_variant,
+    _game_details_info_row_map,
+    _game_details_info_row_map_variant,
+    _game_details_info_row_teams,
+    k_game_details_info_row_count
+};
+
+#endif // INTERFACE_GUI_SCREENS_GAME_DETAILS_GUI_GAME_DETAILS_STRING_IDS_H

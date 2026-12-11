@@ -1,0 +1,146 @@
+#include "tag_files/string_ids.h"
+#include "cseries/cseries_unicode.h"
+#include "interface/gui_screen_maximum_party_size_externs.h"
+#include "interface/gui_screen_menu_externs.h"
+#include "interface/gui_widget_types.h"
+#include <stddef.h>
+#include "interface/gui_widget.h"
+#include "interface/user_interface_memory.h"
+#include "networking/logic/network_session_interface.h"
+#include "interface/user_interface_networking.h"
+#include "interface/game_tag_parser.h"
+#include "interface/ui_allocation_marker_types.h"
+#include "interface/user_interface_allocation.h"
+#include "interface/c_gui_list_widget.h"
+
+#include "interface/c_gui_screen_widget.h"
+#include "interface/gui_screen_widget_legacy.h"
+#include "interface/user_interface_messages.h"
+#include "interface/gui_data.h"
+#include "interface/c_gui_widget.h"
+#include "interface/gui_screens/gui_screen_maximum_party_size.h"
+#ifdef HALO3_BOTS_ENABLED
+#include "port/sdk/bots/session.h"
+#endif
+
+bool parse_party_size(void *context, wchar_t *buffer, long count)
+{
+    long party_size = user_interface_networking_get_current_party_size();
+    usnzprintf(buffer, count, L"%d", party_size);
+    return true;
+}
+
+void c_gui_screen_maximum_party_size::initialize()
+{
+    c_gui_screen_widget::initialize();
+    c_game_tag_parser *parser =
+        new (0, 0, _ui_allocation_marker_dummy) c_magic_string_game_tag_parser(L"<party_size", this, parse_party_size);
+    add_game_tag_parser(parser);
+}
+
+static __forceinline bool c_gui_screen_maximum_party_size_size_is_available(long party_size)
+{
+    if (party_size == -1)
+        return true;
+    long min_size = user_interface_networking_get_current_party_size();
+#ifdef HALO3_BOTS_ENABLED
+    long bots = bot_lobby_get_count();
+    if (bots > 0 && min_size > bots)
+        min_size -= bots;
+#endif
+    return party_size >= min_size && party_size <= 16;
+}
+
+void c_gui_screen_maximum_party_size::update_availability()
+{
+    long name = m_name;
+    c_gui_list_widget *list = get_child_list_widget(name);
+    if (list == 0)
+        return;
+    c_gui_data *data = list->get_data();
+    c_gui_widget *item = gui_widget_find_child_by_name(list, _gui_list_item_widget);
+    if (item == 0)
+        return;
+    do
+    {
+        bool enabled = false;
+        bool focused = false;
+        long party_size;
+        if (data->get_integer_value(item->get_element_handle(), name, &party_size))
+        {
+            if (c_gui_screen_maximum_party_size_size_is_available(party_size))
+                enabled = true;
+            if (item->get_element_handle() < list->get_focused_element_handle())
+                focused = true;
+        }
+        item->set_enabled(enabled);
+        gui_widget_set_alternate_state(item, focused);
+        item = gui_widget_get_next_list_item(item, true);
+    } while (item != 0);
+}
+
+void c_gui_screen_maximum_party_size::update(unsigned long current_milliseconds)
+{
+    update_availability();
+    c_gui_screen_widget::update(current_milliseconds);
+}
+
+void c_gui_screen_maximum_party_size::post_initialize()
+{
+    c_gui_screen_widget::post_initialize();
+    long name = m_name;
+    c_gui_list_widget *list = get_child_list_widget(name);
+    c_gui_data *data = list ? list->get_data() : 0;
+    update_availability();
+    if (list && data)
+    {
+        long value = user_interface_networking_get_closed() ? -1 : network_squad_session_get_maximum_player_count();
+        if (list->set_focused_datasource_element_from_value(STRING_ID(gui, maximum_party_size), value, 0))
+        {
+            long handle = list->get_focused_element_handle();
+            c_gui_widget *item = gui_list_widget_find_item_by_element_handle(list, handle);
+            this->transfer_focus_without_animations(item, 1, 1);
+        }
+    }
+}
+
+bool c_gui_screen_maximum_party_size::handle_controller_input_message(const c_controller_input_message *message)
+{
+    long event_type = message->get_event_type();
+    long component = message->get_component();
+    bool handled = 0;
+    if (event_type == 13 && component == 0)
+    {
+        c_gui_widget *focused = get_focused_widget();
+        c_gui_widget *item = focused && focused->get_type() == _gui_list_item_widget ? focused : 0;
+        c_gui_list_widget *list = item ? gui_widget_get_parent_list_widget(item) : 0;
+        c_gui_data *data = list ? list->get_data() : 0;
+        if (list && data)
+        {
+            if (item->get_enabled())
+            {
+                long name = m_name;
+                long party_size = -1;
+                if (data->get_integer_value(list->get_focused_element_handle(), name, &party_size))
+                {
+                    if (party_size == -1)
+                    {
+                        user_interface_networking_set_closed(1);
+                    }
+                    else
+                    {
+                        user_interface_networking_set_closed(0);
+                        long value = party_size;
+                        if (value > 0 && value <= 16)
+                            network_squad_session_set_maximum_player_count(value);
+                    }
+                    transition_out_with_transition_type(0, _screen_transition_normal);
+                }
+            }
+        }
+        handled = 1;
+    }
+    if (!handled)
+        handled = c_gui_screen_widget::handle_controller_input_message(message);
+    return handled;
+}

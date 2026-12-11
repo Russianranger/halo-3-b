@@ -1,0 +1,80 @@
+#ifndef INTERFACE_USER_INTERFACE_UTILITIES_STRING_IDS_H
+#define INTERFACE_USER_INTERFACE_UTILITIES_STRING_IDS_H
+
+#include "tag_files/string_id_defines.h"
+
+// String ids the user interface utilities look up in the global string list and the
+// player rank datasource; each is named after its string in the cache string table.
+enum e_user_interface_utilities_string_id
+{
+    _user_interface_utilities_string_monday = STRING_ID(global, monday),
+    _user_interface_utilities_string_tuesday = STRING_ID(global, tuesday),
+    _user_interface_utilities_string_wednesday = STRING_ID(global, wednesday),
+    _user_interface_utilities_string_thursday = STRING_ID(global, thursday),
+    _user_interface_utilities_string_friday = STRING_ID(global, friday),
+    _user_interface_utilities_string_saturday = STRING_ID(global, saturday),
+    _user_interface_utilities_string_sunday = STRING_ID(global, sunday),
+    _user_interface_utilities_string_1 = STRING_ID(global, 1),
+    _user_interface_utilities_string_2 = STRING_ID(global, 2),
+    _user_interface_utilities_string_3 = STRING_ID(global, 3),
+    _user_interface_utilities_string_4 = STRING_ID(global, 4),
+    _user_interface_utilities_string_5 = STRING_ID(global, 5),
+    _user_interface_utilities_string_6 = STRING_ID(global, 6),
+    _user_interface_utilities_string_7 = STRING_ID(global, 7),
+    _user_interface_utilities_string_8 = STRING_ID(global, 8),
+    _user_interface_utilities_string_9 = STRING_ID(global, 9),
+    _user_interface_utilities_string_10 = STRING_ID(global, 10),
+    _user_interface_utilities_string_11 = STRING_ID(global, 11),
+    _user_interface_utilities_string_12 = STRING_ID(global, 12),
+    _user_interface_utilities_string_13 = STRING_ID(global, 13),
+    _user_interface_utilities_string_14 = STRING_ID(global, 14),
+    _user_interface_utilities_string_15 = STRING_ID(global, 15),
+    _user_interface_utilities_string_16 = STRING_ID(global, 16),
+    _user_interface_utilities_string_17 = STRING_ID(global, 17),
+    _user_interface_utilities_string_18 = STRING_ID(global, 18),
+    _user_interface_utilities_string_19 = STRING_ID(global, 19),
+    _user_interface_utilities_string_20 = STRING_ID(global, 20),
+    _user_interface_utilities_string_21 = STRING_ID(global, 21),
+    _user_interface_utilities_string_22 = STRING_ID(global, 22),
+    _user_interface_utilities_string_23 = STRING_ID(global, 23),
+    _user_interface_utilities_string_24 = STRING_ID(global, 24),
+    _user_interface_utilities_string_25 = STRING_ID(global, 25),
+    _user_interface_utilities_string_26 = STRING_ID(global, 26),
+    _user_interface_utilities_string_27 = STRING_ID(global, 27),
+    _user_interface_utilities_string_28 = STRING_ID(global, 28),
+    _user_interface_utilities_string_29 = STRING_ID(global, 29),
+    _user_interface_utilities_string_30 = STRING_ID(global, 30),
+    _user_interface_utilities_string_31 = STRING_ID(global, 31),
+    _user_interface_utilities_string_gigabytes = STRING_ID(gui, gigabytes),
+    _user_interface_utilities_string_megabytes = STRING_ID(gui, megabytes),
+    _user_interface_utilities_string_kilobytes = STRING_ID(gui, kilobytes),
+    _user_interface_utilities_string_bytes = STRING_ID(gui, bytes),
+    _user_interface_utilities_string_percentage = STRING_ID(gui, percentage),
+    _user_interface_utilities_string_player_rank = STRING_ID(gui, player_rank),
+    _user_interface_utilities_string_player_grade = STRING_ID(gui, player_grade),
+    _user_interface_utilities_string_player_grade_short = STRING_ID(gui, player_grade_short),
+    _user_interface_utilities_string_xp_format = STRING_ID(gui, xp_format),
+    _user_interface_utilities_string_player_rank_and_grade = STRING_ID(gui, player_rank_and_grade),
+    _user_interface_utilities_string_need_to_select_storage_device_to_save =
+        STRING_ID(gui_dialog, need_to_select_storage_device_to_save),
+    _user_interface_utilities_string_ui_date_format = STRING_ID(global, ui_date_format),
+    _user_interface_utilities_string_english = STRING_ID(global, english),
+    _user_interface_utilities_string_japanese = STRING_ID(global, japanese),
+    _user_interface_utilities_string_german = STRING_ID(global, german),
+    _user_interface_utilities_string_french = STRING_ID(global, french),
+    _user_interface_utilities_string_spanish = STRING_ID(global, spanish),
+    _user_interface_utilities_string_mexican = STRING_ID(global, mexican),
+    _user_interface_utilities_string_italian = STRING_ID(global, italian),
+    _user_interface_utilities_string_korean = STRING_ID(global, korean),
+    _user_interface_utilities_string_chinese = STRING_ID(global, chinese),
+    _user_interface_utilities_string_portuguese = STRING_ID(global, portuguese),
+    _user_interface_utilities_string_polish = STRING_ID(global, polish),
+    _user_interface_utilities_string_date_format_days_hours_minutes_seconds =
+        STRING_ID(global, date_format_days_hours_minutes_seconds),
+    _user_interface_utilities_string_date_format_hours_minutes_seconds =
+        STRING_ID(global, date_format_hours_minutes_seconds),
+    _user_interface_utilities_string_date_format_minutes_seconds = STRING_ID(global, date_format_minutes_seconds),
+    _user_interface_utilities_string_date_format_seconds = STRING_ID(global, date_format_seconds),
+};
+
+#endif // INTERFACE_USER_INTERFACE_UTILITIES_STRING_IDS_H

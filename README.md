@@ -97,14 +97,14 @@ cmake -S port/build -B build-pc/lin64 -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=port/build/toolchains/x86_64-linux-gnu.cmake \
   -DHALO3_RETAIL_PE=/path/to/default.pe
 ninja -C build-pc/lin64
-bash port/probe/probe64.sh
+bash port/app/link_linux.sh
 
 # Windows 64-bit binary -> build-pc/win64/probe/halo3_probe.exe
 cmake -S port/build -B build-pc/win64 -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=port/build/toolchains/x86_64-windows-msvc.cmake \
   -DHALO3_RETAIL_PE=/path/to/default.pe
 ninja -C build-pc/win64
-bash port/probe/winprobe.sh
+bash port/app/link_windows.sh
 
 # Shader pack from your retail disc
 odin build port/tools/shaderpack -o:speed -out:build-pc/shaderpack
@@ -118,16 +118,15 @@ Android and macOS cross-toolchains live in `port/build/toolchains/` with packagi
 
 | Path | Description |
 |---|---|
-| `tu/` | Halo 3 C++ game source |
-| `include/` | Shared engine headers |
+| `source/` | Halo 3 Blam! engine and game C++ source (`.h` and `.cpp` organized by subsystem) |
+| `third_party/` | Middleware and console libraries (`havok`, `bink`, `zlib`, `recastnavigation`, `xdk`) |
+| `port/app/` | Playable 0-stub linkers, PC title features (mouse UI, high-Hz interpolation, bots, Guide, HD logos), and menu assets |
 | `port/sdk/` | Clean-room Xbox 360 SDK replacement: Vulkan/Metal, audio, Bink, input, kernel, networking, VMX, XAM, XHV |
 | `port/data/` | Load-time `.map` endian swapper, texture untiler/transcoder, and HD fonts |
 | `port/shaders/` | Shader pack loader and Xenos SPIR-V ABI header |
-| `port/build/` | CMake/Ninja build, cross-toolchains, stage-1 linker, and container build script |
-| `port/probe/` | Playable 0-stub linkers and PC title hooks |
+| `port/build/` | CMake/Ninja build, cross-toolchains, stage-1 linker, retail PE symbol tables (`symbols/`), and container build script |
 | `port/packaging/` | Desktop launchers, AppImage/Flatpak/NSIS packaging, Android APK, and macOS bundle scripts |
 | `port/tools/` | Build and packaging tools: `shaderpack`, `xenos_spirv`, `xex2pe`, `xiso`, `extract-odst-dlc`, `stubgen`, `datagen`, `png2ico` |
-| `metadata/` | Retail symbol and data-owner tables used by CMake and the stage-1 linker |
 | `recomplauncher.json` | RecompLauncher integration manifest |
 
 ## Origin

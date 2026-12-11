@@ -5118,50 +5118,8 @@ void rasterizer_device_prepare_thread_release(D3DDevice *device)
 //   3..6 anisotropic: min anisotropic, mag / mip linear, max anisotropy anisotropy_mode - 2 (1..4);
 //   7: bilinear with point Z filters (separate Z filtering on, MagFilterZ / MinFilterZ point; volume textures).
 // Other values leave the sampler alone (the caller checks <= 7).
-#ifdef HALO3_MACHO
-void rasterizer_device_set_sampler_filter_modes(D3DDevice *device, long sampler, long anisotropy_mode, long filter_mode); // rasterizer_states.cpp
-#else
-void rasterizer_device_set_sampler_filter_modes(D3DDevice *device, long sampler, long anisotropy_mode, long filter_mode)
-{
-    const DWORD s = (DWORD)sampler;
-    switch (filter_mode) {
-    case 0:
-        D3DDevice_SetSamplerState_MinFilter(device, s, D3DTEXF_LINEAR);
-        D3DDevice_SetSamplerState_MagFilter(device, s, D3DTEXF_LINEAR);
-        D3DDevice_SetSamplerState_MipFilter(device, s, D3DTEXF_LINEAR);
-        break;
-    case 1:
-        D3DDevice_SetSamplerState_MinFilter(device, s, D3DTEXF_POINT);
-        D3DDevice_SetSamplerState_MagFilter(device, s, D3DTEXF_POINT);
-        D3DDevice_SetSamplerState_MipFilter(device, s, D3DTEXF_POINT);
-        break;
-    case 2:
-        D3DDevice_SetSamplerState_MinFilter(device, s, D3DTEXF_LINEAR);
-        D3DDevice_SetSamplerState_MagFilter(device, s, D3DTEXF_LINEAR);
-        D3DDevice_SetSamplerState_MipFilter(device, s, D3DTEXF_POINT);
-        break;
-    case 3:
-    case 4:
-    case 5:
-    case 6:
-        D3DDevice_SetSamplerState_MinFilter(device, s, D3DTEXF_ANISOTROPIC);
-        D3DDevice_SetSamplerState_MagFilter(device, s, D3DTEXF_LINEAR);
-        D3DDevice_SetSamplerState_MipFilter(device, s, D3DTEXF_LINEAR);
-        D3DDevice_SetSamplerState_MaxAnisotropy(device, s, (DWORD)(anisotropy_mode - 2));
-        break;
-    case 7:
-        D3DDevice_SetSamplerState_MinFilter(device, s, D3DTEXF_LINEAR);
-        D3DDevice_SetSamplerState_MagFilter(device, s, D3DTEXF_LINEAR);
-        D3DDevice_SetSamplerState_MipFilter(device, s, D3DTEXF_POINT);
-        D3DDevice_SetSamplerState_SeparateZFilterEnable(device, s, TRUE);
-        D3DDevice_SetSamplerState_MagFilterZ(device, s, D3DTEXF_POINT);
-        D3DDevice_SetSamplerState_MinFilterZ(device, s, D3DTEXF_POINT);
-        break;
-    default:
-        break;
-    }
-}
-#endif
+// Defined in tu/graphicslibxbox/rasterizer_states.cpp.
+void rasterizer_device_set_sampler_filter_modes(D3DDevice *device, long sampler, long anisotropy_mode, long filter_mode);
 
 // The same function under the name render_objects.cpp gives it (rasterizer_device_states.h).
 void rasterizer_device_set_sampler_filter(D3DDevice *device, long sampler, long value, long mode)

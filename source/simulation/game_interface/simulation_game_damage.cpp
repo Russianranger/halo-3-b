@@ -1,0 +1,959 @@
+#include "simulation/simulation_damage_aftermath_types.h"
+#include "networking/simulation/simulation_entity_definition.h"
+#include "memory/tls_globals.h"
+#include "objects/object_header.h"
+#include "tag_files/tag_groups.h"
+#include "networking/simulation/simulation_entity_database.h"
+#include "memory/data_types.h"
+#include "math/real_math_types.h"
+#include "objects/object_types.h"
+#include "objects/object_datum.h"
+#include "objects/objects.h"
+#include "cache/cache_files.h"
+#include "objects/damage.h"
+#include "simulation/game_interface/simulation_game_internal.h"
+#include "simulation/simulation_encoding.h"
+#include "simulation/simulation_gamestate_entities.h"
+#include "simulation/simulation_priority.h"
+#include "units/bipeds.h"
+#include "memory/bitstream.h"
+#include "scenario/scenario.h"
+#include "simulation/simulation_entity_types.h"
+class c_bitstream;
+union real_point3d;
+union real_vector3d;
+union real_rectangle3d;
+struct s_model_damage_info;
+struct s_model_definition;
+struct s_object_definition;
+#include <string.h>
+#include <ppcintrinsics.h>
+
+class c_replication_outgoing_event;
+
+union real_rectangle3d;
+#include "simulation/game_interface/simulation_game_damage_data_types.h"
+#include "simulation/game_interface/simulation_game_breakable_surfaces.h"
+#include "simulation/game_interface/simulation_game_statborg_entity_definition.h"
+#include "simulation/game_interface/simulation_game_map_variant.h"
+
+#include "simulation/game_interface/simulation_game_damage_event_definitions.h"
+
+#include "models/model_damage_info.h"
+#include "models/model_types.h"
+#include "objects/object_definitions.h"
+
+#include "objects/damage_response_data.h"
+#include "objects/damage_section_response.h"
+
+#include "objects/damage_aftermath_types.h"
+#include "simulation/game_interface/simulation_game_damage_operations.h"
+#include "math/real_math_globals.h"
+#include "math/real_constant_pool.h"
+#include "game/game_time_types.h"
+#include "math/real_math.h"
+#include "game/player_types.h"
+#include "units/unit_types.h"
+#include "objects/object_type_access.h"
+#include "simulation/simulation_game_entity_definitions.h"
+#include "simulation/simulation_game_event_definitions.h"
+
+c_simulation_breakable_surface_group_entity_definition g_simulation_breakable_surface_group_entity_definition;
+
+c_simulation_damage_aftermath_event_definition g_simulation_damage_aftermath_event_definition;
+c_simulation_damage_section_response_event_definition g_simulation_damage_section_response_event_definition;
+c_simulation_breakable_surface_damage_event_definition g_simulation_breakable_surface_damage_event_definition;
+
+static __forceinline void damage_read_raw_data(c_bitstream *packet, const char *name, void *buffer, long size_in_bits)
+{
+    unsigned char *data = (unsigned char *)buffer;
+    if ((unsigned long)size_in_bits >= 64)
+    {
+        unsigned long word_count = (unsigned long)size_in_bits / 64;
+        size_in_bits -= word_count * 64;
+        do
+        {
+            *(unsigned __int64 *)data = bitstream_read_window_bits(packet, 64);
+            data += sizeof(unsigned __int64);
+        } while (--word_count != 0);
+    }
+    if (size_in_bits != 0)
+    {
+        unsigned __int64 value = bitstream_read_window_bits(packet, size_in_bits) << (unsigned long)(64 - size_in_bits);
+        if (size_in_bits >= 8)
+        {
+            unsigned long byte_count = (unsigned long)size_in_bits / 8;
+            size_in_bits -= byte_count * 8;
+            do
+            {
+                *data++ = (unsigned char)(value >> 56);
+                value <<= 8;
+            } while (--byte_count != 0);
+        }
+        if (size_in_bits != 0)
+            *data = (unsigned char)(value >> 56);
+    }
+}
+
+struct s_game_engine_globals;
+namespace
+{
+static __forceinline void simulation_gamestate_entity_set_object_index(long entity_index, long object_index)
+{
+    long absolute_index = entity_index & 0xffff;
+    s_simulation_gamestate_entity_datum *datum =
+        &((s_simulation_gamestate_entity_datum *)tls_simulation_gamestate_entity_data()->data)[absolute_index];
+    datum->object_index = object_index;
+}
+} // namespace
+
+e_simulation_event_type c_simulation_damage_aftermath_event_definition::event_type()
+{
+    return _simulation_event_type_damage_aftermath;
+}
+e_simulation_event_type c_simulation_damage_section_response_event_definition::event_type()
+{
+    return _simulation_event_type_damage_section_response;
+}
+e_simulation_event_type c_simulation_breakable_surface_damage_event_definition::event_type()
+{
+    return _simulation_event_type_breakable_surface_damage;
+}
+const char *c_simulation_damage_aftermath_event_definition::event_type_name()
+{
+    return "damage_aftermath";
+}
+const char *c_simulation_damage_section_response_event_definition::event_type_name()
+{
+    return "damage_section_response";
+}
+const char *c_simulation_breakable_surface_damage_event_definition::event_type_name()
+{
+    return "breakable_surface_damage";
+}
+long c_simulation_damage_aftermath_event_definition::payload_size()
+{
+    return 80;
+}
+long c_simulation_damage_section_response_event_definition::payload_size()
+{
+    return 12;
+}
+long c_simulation_breakable_surface_damage_event_definition::payload_size()
+{
+    return 24;
+}
+long c_simulation_damage_aftermath_event_definition::number_of_entity_references()
+{
+    return 2;
+}
+long c_simulation_damage_section_response_event_definition::number_of_entity_references()
+{
+    return 1;
+}
+long c_simulation_breakable_surface_damage_event_definition::number_of_entity_references()
+{
+    return 0;
+}
+bool c_simulation_damage_aftermath_event_definition::reference_delays_entity_deletion()
+{
+    return false;
+}
+bool c_simulation_damage_section_response_event_definition::reference_delays_entity_deletion()
+{
+    return true;
+}
+bool c_simulation_breakable_surface_damage_event_definition::reference_delays_entity_deletion()
+{
+    return false;
+}
+bool c_simulation_damage_aftermath_event_definition::event_can_be_transmitted(const c_replication_outgoing_event *,
+                                                                              const s_simulation_view_telemetry_data *)
+{
+    return true;
+}
+bool c_simulation_damage_section_response_event_definition::event_can_be_transmitted(
+    const c_replication_outgoing_event *, const s_simulation_view_telemetry_data *)
+{
+    return true;
+}
+bool c_simulation_breakable_surface_damage_event_definition::event_can_be_transmitted(
+    const c_replication_outgoing_event *, const s_simulation_view_telemetry_data *)
+{
+    return true;
+}
+long c_simulation_damage_aftermath_event_definition::minimum_required_bits(const c_replication_outgoing_event *,
+                                                                           const s_simulation_view_telemetry_data *)
+{
+    long minimum_required_bits = 66;
+    minimum_required_bits += simulation_definition_table_index_bits();
+    return minimum_required_bits;
+}
+long c_simulation_damage_section_response_event_definition::minimum_required_bits(
+    const c_replication_outgoing_event *, const s_simulation_view_telemetry_data *)
+{
+    return 9;
+}
+float c_simulation_damage_aftermath_event_definition::calculate_relevance(
+    const c_replication_outgoing_event *event, const s_simulation_view_telemetry_data *telemetry, float relevance)
+{
+    return simulation_calculate_event_relevance(this, event, relevance, telemetry, 0);
+}
+float c_simulation_damage_section_response_event_definition::calculate_relevance(
+    const c_replication_outgoing_event *event, const s_simulation_view_telemetry_data *telemetry, float relevance)
+{
+    return simulation_calculate_event_relevance(this, event, relevance, telemetry, 0);
+}
+void c_simulation_damage_aftermath_event_definition::prepare_event_data_for_gameworld(long, void *) {}
+void c_simulation_damage_section_response_event_definition::prepare_event_data_for_gameworld(long, void *) {}
+void c_simulation_breakable_surface_damage_event_definition::prepare_event_data_for_gameworld(long, void *) {}
+void c_simulation_damage_aftermath_event_definition::write_description_to_string(
+    const c_replication_outgoing_event *event, const s_simulation_view_telemetry_data *telemetry, float relevance,
+    long buffer_size, char *buffer)
+{
+    csnzprintf(buffer, buffer_size, "damage aftermath: relevance=%5.3f",
+               calculate_relevance(event, telemetry, relevance));
+}
+void c_simulation_damage_section_response_event_definition::write_description_to_string(
+    const c_replication_outgoing_event *event, const s_simulation_view_telemetry_data *telemetry, float relevance,
+    long buffer_size, char *buffer)
+{
+    csnzprintf(buffer, buffer_size, "damage section response: relevance=%5.3f",
+               calculate_relevance(event, telemetry, relevance));
+}
+void c_simulation_damage_section_response_event_definition::event_payload_encode(long payload_size, const void *payload,
+                                                                                 c_bitstream *packet, bool use_encoding)
+{
+    const s_simulation_damage_section_response_event_data *event_data =
+        (const s_simulation_damage_section_response_event_data *)payload;
+    packet->write_integer("damage-section-index", event_data->damage_section_index, 4);
+    packet->write_integer("response-index", event_data->response_index, 4);
+    packet->write_integer("damage-section-response-type", event_data->response_type, 1);
+}
+bool c_simulation_damage_section_response_event_definition::event_payload_decode(long payload_size, void *payload,
+                                                                                 c_bitstream *packet, bool use_encoding)
+{
+    s_simulation_damage_section_response_event_data *event_data =
+        (s_simulation_damage_section_response_event_data *)payload;
+    event_data->damage_section_index = packet->read_integer("damage-section-index", 4);
+    event_data->response_index = packet->read_integer("response-index", 4);
+    event_data->response_type = packet->read_integer("damage-section-response-type", 1);
+    return true;
+}
+void c_simulation_breakable_surface_damage_event_definition::write_description_to_string(
+    const c_replication_outgoing_event *event, const s_simulation_view_telemetry_data *telemetry, float relevance,
+    long buffer_size, char *buffer)
+{
+    csnzprintf(buffer, buffer_size, "damage section response");
+}
+bool c_simulation_breakable_surface_damage_event_definition::event_payload_decode(long payload_size, void *payload,
+                                                                                  c_bitstream *packet,
+                                                                                  bool use_encoding)
+{
+    s_simulation_breakable_surface_damage_event_data *event_data =
+        (s_simulation_breakable_surface_damage_event_data *)payload;
+    event_data->instanced_geometry_instance_index = packet->read_integer("instanced-geometry-instance-index", 12) - 1;
+    event_data->seed_surface_index = packet->read_integer("seed-surface-index", 17) - 1;
+    damage_read_raw_data(packet, "location", event_data->location, 32);
+    ::simulation_read_quantized_position(packet, &event_data->position, 13, 0);
+    return true;
+}
+
+const char *c_simulation_breakable_surface_group_entity_definition::entity_type_name()
+{
+    return "breakable-surface-group";
+}
+bool c_simulation_breakable_surface_group_entity_definition::gameworld_attachment_valid(long gamestate_index)
+{
+    bool valid = false;
+    if (simulation_gamestate_entity_get_object_index(gamestate_index) != -1)
+    {
+        valid = true;
+    }
+    return valid;
+}
+void c_simulation_breakable_surface_group_entity_definition::entity_creation_encode(
+    long creation_data_size, const void *creation_data, const s_simulation_view_telemetry_data *telemetry,
+    c_bitstream *bitstream, bool use_encoding)
+{
+    const s_simulation_breakable_surface_group_creation_data *group_creation =
+        (const s_simulation_breakable_surface_group_creation_data *)creation_data;
+    bitstream->write_raw_data("group_index", &group_creation->group_index, 16);
+}
+
+bool c_simulation_breakable_surface_group_entity_definition::entity_creation_decode(long creation_data_size,
+                                                                                    void *creation_data,
+                                                                                    c_bitstream *packet,
+                                                                                    bool use_encoding)
+{
+    bool result = false;
+    s_simulation_breakable_surface_group_creation_data *group_creation =
+        (s_simulation_breakable_surface_group_creation_data *)creation_data;
+    damage_read_raw_data(packet, "group_index", &group_creation->group_index, 16);
+    result = !packet->overflowed();
+    result = result && group_creation->group_index != 0xffff;
+    return result;
+}
+
+bool c_simulation_breakable_surface_group_entity_definition::entity_update_encode(
+    bool initial_update, unsigned long update_mask, unsigned long *update_mask_out, long state_data_size,
+    const void *state_data, const s_simulation_view_telemetry_data *telemetry, c_bitstream *bitstream,
+    long required_leave_space_bits, bool use_encoding)
+{
+    const s_simulation_breakable_surface_group_state_data *group_state =
+        (const s_simulation_breakable_surface_group_state_data *)state_data;
+    bool result = false;
+    c_entity_update_encode_helper helper;
+    if (helper.make_room_for_update(bitstream, required_leave_space_bits, 0, 1, update_mask))
+    {
+        if (helper.write_component_header(0, "surface-group-update-exists"))
+        {
+            bitstream->write_raw_data("flags", group_state->damaged_surfaces, 32);
+        }
+        helper.finish_component();
+        helper.finish_update(update_mask_out);
+        result = true;
+    }
+    return result;
+}
+
+bool c_simulation_breakable_surface_group_entity_definition::entity_update_decode(bool initial_update,
+                                                                                  unsigned long *update_mask,
+                                                                                  long state_data_size,
+                                                                                  void *state_data, c_bitstream *packet,
+                                                                                  bool use_encoding)
+{
+    s_simulation_breakable_surface_group_state_data *group_state =
+        (s_simulation_breakable_surface_group_state_data *)state_data;
+    if (packet->read_bool("surface-group-update-exists"))
+    {
+        damage_read_raw_data(packet, "flags", group_state->damaged_surfaces, 32);
+        *update_mask |= 1;
+    }
+    return true;
+}
+
+void c_simulation_breakable_surface_group_entity_definition::build_creation_data(long gamestate_index,
+                                                                                 long creation_data_size,
+                                                                                 void *creation_data)
+{
+    s_simulation_breakable_surface_group_creation_data *group_creation =
+        (s_simulation_breakable_surface_group_creation_data *)creation_data;
+    group_creation->group_index = (short)simulation_gamestate_entity_get_object_index(gamestate_index);
+}
+bool c_simulation_breakable_surface_group_entity_definition::build_baseline_state_data(long creation_data_size,
+                                                                                       const void *creation_data,
+                                                                                       long baseline_state_data_size,
+                                                                                       void *baseline_state_data)
+{
+    memset(baseline_state_data, 0, sizeof(s_simulation_breakable_surface_group_state_data));
+    return true;
+}
+bool c_simulation_breakable_surface_group_entity_definition::create_game_entity(
+    long gamestate_index, long creation_data_size, const void *creation_data, unsigned long initial_update_mask,
+    long state_data_size, const void *state_data)
+{
+    const s_simulation_breakable_surface_group_creation_data *group_creation =
+        (const s_simulation_breakable_surface_group_creation_data *)creation_data;
+    simulation_gamestate_entity_set_object_index(gamestate_index, (short)group_creation->group_index);
+    if (initial_update_mask != 0)
+    {
+        update_game_entity(gamestate_index, initial_update_mask, state_data_size, state_data);
+    }
+    return true;
+}
+
+// the "breakable surface group creation" debug line with the object's relevance
+
+void c_simulation_breakable_surface_group_entity_definition::write_creation_description_to_string(
+    const s_simulation_entity *entity, const s_simulation_view_telemetry_data *telemetry, long size, char *buffer)
+{
+    float relevance = 0.0f;
+    simulation_calculate_entity_creation_priority(entity, telemetry, &relevance);
+    csnzprintf(buffer, size, "breakable surface group creation: relevance=%5.3f", relevance);
+}
+
+void c_simulation_breakable_surface_group_entity_definition::write_update_description_to_string(
+    const s_simulation_entity *entity, const s_entity_update_data *update_data, long buffer_size, char *buffer)
+{
+    float relevance = 0.0f;
+    long period = 0;
+    simulation_calculate_entity_update_priority(entity, update_data, &relevance, &period);
+    csnzprintf(buffer, buffer_size, "breakable surface group update:relevance=%5.3f: period=%d", relevance, period);
+}
+
+bool c_simulation_game_statborg_entity_definition::promote_game_entity_to_authority(long gamestate_index)
+{
+    bool result = false;
+    if (gameworld_attachment_valid(gamestate_index))
+        result = true;
+    return result;
+}
+
+bool c_simulation_map_variant_group_entity_definition::promote_game_entity_to_authority(long gamestate_index)
+{
+    bool success = false;
+    if (gameworld_attachment_valid(gamestate_index))
+    {
+        long group_index = simulation_gamestate_entity_get_object_index(gamestate_index);
+        if (group_index != -1)
+        {
+            breakable_surface_group_set_gamestate_index(group_index, gamestate_index);
+            success = true;
+        }
+    }
+    return success;
+}
+
+s_simulation_event_requirements
+c_simulation_damage_aftermath_event_definition::event_requirements(const c_replication_outgoing_event *,
+                                                                   const s_simulation_view_telemetry_data *)
+{
+    s_simulation_event_requirements requirements;
+    requirements.reference_count = 2;
+    requirements.reference_delays_entity_deletion = false;
+    requirements.can_be_transmitted = true;
+    requirements.minimum_required_bits = 66 + simulation_definition_table_index_bits();
+    return requirements;
+}
+
+s_simulation_event_requirements
+c_simulation_damage_section_response_event_definition::event_requirements(const c_replication_outgoing_event *,
+                                                                          const s_simulation_view_telemetry_data *)
+{
+    s_simulation_event_requirements requirements;
+    requirements.reference_count = 1;
+    requirements.reference_delays_entity_deletion = true;
+    requirements.can_be_transmitted = true;
+    requirements.minimum_required_bits = 9;
+    return requirements;
+}
+
+s_simulation_event_requirements
+c_simulation_breakable_surface_damage_event_definition::event_requirements(const c_replication_outgoing_event *,
+                                                                           const s_simulation_view_telemetry_data *)
+{
+    s_simulation_event_requirements requirements;
+    requirements.reference_count = 0;
+    requirements.reference_delays_entity_deletion = false;
+    requirements.can_be_transmitted = true;
+    requirements.minimum_required_bits = 142;
+    return requirements;
+}
+
+long c_simulation_breakable_surface_damage_event_definition::minimum_required_bits(
+    const c_replication_outgoing_event *, const s_simulation_view_telemetry_data *)
+{
+    return 142;
+}
+
+float c_simulation_breakable_surface_damage_event_definition::calculate_relevance(
+    const c_replication_outgoing_event *, const s_simulation_view_telemetry_data *, float)
+{
+    return 0.0f;
+}
+
+void c_simulation_breakable_surface_damage_event_definition::event_payload_encode(long payload_size,
+                                                                                  const void *payload,
+                                                                                  c_bitstream *packet,
+                                                                                  bool use_encoding)
+{
+    const s_simulation_breakable_surface_damage_event_data *event_data =
+        (const s_simulation_breakable_surface_damage_event_data *)payload;
+    packet->write_integer("instanced-geometry-instance-index", event_data->instanced_geometry_instance_index + 1, 12);
+    packet->write_integer("seed-surface-index", event_data->seed_surface_index + 1, 17);
+    packet->write_raw_data("location", event_data->location, 32);
+    simulation_write_quantized_position(packet, &event_data->position, 13, false, 0);
+}
+
+bool c_simulation_breakable_surface_damage_event_definition::apply_game_event(long, const long *, long,
+                                                                              const void *payload)
+{
+    const s_simulation_breakable_surface_damage_event_data *event_data =
+        (const s_simulation_breakable_surface_damage_event_data *)payload;
+    breakable_surface_break_from_record(
+        31 - _CountLeadingZeros(-g_active_structure_bsp_mask & g_active_structure_bsp_mask),
+        event_data->instanced_geometry_instance_index, event_data->seed_surface_index, &event_data->position,
+        (const s_breakable_surfaces_event_material *)event_data->location);
+    return false;
+}
+
+bool c_simulation_breakable_surface_group_entity_definition::build_updated_state_data(const s_simulation_entity *entity,
+                                                                                      unsigned long *update_flags,
+                                                                                      long size, void *state)
+{
+    unsigned long flags = *update_flags;
+    long *pending = static_cast<long *>(state);
+    bool success = true;
+    if ((flags & 1) != 0)
+    {
+        long group_index = simulation_gamestate_entity_get_object_index(entity->gamestate_index);
+        if (group_index != -1)
+        {
+            success = false;
+            if (*pending != 0)
+            {
+                *update_flags = flags | 1;
+                *pending = 0;
+            }
+        }
+        else
+        {
+            success = false;
+        }
+    }
+    return success;
+}
+
+bool c_simulation_breakable_surface_group_entity_definition::update_game_entity(long gamestate_index, unsigned long,
+                                                                                long, const void *)
+{
+    gameworld_attachment_valid(gamestate_index);
+    return true;
+}
+
+unsigned long c_simulation_map_variant_group_entity_definition::initial_update_mask()
+{
+    return 0xCCCCCCCC;
+}
+
+void c_simulation_map_variant_group_entity_definition::build_creation_data(long gamestate_index, long size,
+                                                                           void *creation_data)
+{
+    *static_cast<long *>(creation_data) = simulation_gamestate_entity_get_object_index(gamestate_index);
+}
+
+static const float k_dmg_zero = 0.0f;
+static const float k_dmg_25 = 25.0f;
+static const float k_dmg_2 = 2.0f;
+static const float k_dmg_16 = 16.0f;
+static const float k_dmg_3 = 3.0f;
+
+static __forceinline void simulation_game_damage_copy_vector(real_vector3d *out, const real_vector3d *in)
+{
+    *out = *in;
+}
+static __forceinline void simulation_game_damage_read_unit_vector(c_bitstream *packet, const char *name,
+                                                                  real_vector3d *vector)
+{
+    long quantized = packet->read_integer(name, 19);
+    bitstream_decode_unit_vector(quantized, vector);
+}
+static __forceinline float simulation_game_damage_read_quantized_real(c_bitstream *packet, const char *name,
+                                                                      float minimum, float maximum, long bits,
+                                                                      bool midpoint)
+{
+    long quantized = packet->read_integer(name, bits);
+    return dequantize_real(quantized, minimum, maximum, bits, midpoint);
+}
+bool c_simulation_damage_aftermath_event_definition::event_payload_decode(long payload_size, void *payload,
+                                                                          c_bitstream *packet, bool use_encoding)
+{
+    s_simulation_damage_aftermath_event_data *event_data = (s_simulation_damage_aftermath_event_data *)payload;
+    event_data->damage_definition_index = simulation_read_definition_index("damage-definition-index", packet);
+    event_data->damage_owner_player_index = (short)(packet->read_integer("damage-owner-player-index", 5) - 1);
+    event_data->damage_owner_object_index = 0;
+    event_data->direction_valid = packet->read_bool("direction-valid");
+    if (event_data->direction_valid)
+        simulation_game_damage_read_unit_vector(packet, "direction", &event_data->direction);
+    else
+    {
+        simulation_game_damage_copy_vector(&event_data->direction, global_zero_vector3d);
+    }
+    event_data->epicenter_valid = packet->read_bool("epicenter-valid");
+    float minimum;
+    if (event_data->epicenter_valid)
+    {
+        minimum = 0.0f;
+        simulation_game_damage_read_unit_vector(packet, "epicenter-direction", &event_data->epicenter_direction);
+        event_data->epicenter_distance =
+            simulation_game_damage_read_quantized_real(packet, "epicenter-direction", minimum, 25.0f, 12, false);
+    }
+    else
+    {
+        minimum = 0.0f;
+    }
+    float maximum_scale = 2.0f;
+    event_data->scale = simulation_game_damage_read_quantized_real(packet, "scale", minimum, maximum_scale, 5, false);
+    event_data->shake_scale =
+        simulation_game_damage_read_quantized_real(packet, "shake-scale", minimum, maximum_scale, 5, false);
+    event_data->flags = 0;
+    if (packet->read_bool("shield-depleted-flag"))
+        event_data->flags |= 2;
+    else
+        event_data->flags &= ~2;
+    if (packet->read_bool("area-of-effect-flag"))
+        event_data->flags |= 4;
+    else
+        event_data->flags &= ~4;
+    if (packet->read_bool("any-damage-dealt-flag"))
+        event_data->flags |= 8;
+    else
+        event_data->flags &= ~8;
+    if (packet->read_bool("damaged-by-friendly-flag"))
+        event_data->flags |= 16;
+    else
+        event_data->flags &= ~16;
+    if (packet->read_bool("silent-flag"))
+        event_data->flags |= 32;
+    else
+        event_data->flags &= ~32;
+    if (packet->read_bool("killed-instantly-flag"))
+        event_data->flags |= 64;
+    else
+        event_data->flags &= ~64;
+    if (packet->read_bool("outside-aoe-dmg-range"))
+        event_data->flags |= 256;
+    else
+        event_data->flags &= ~256;
+    if (packet->read_bool("primary-recipient-bit"))
+        event_data->flags |= 128;
+    else
+        event_data->flags &= ~128;
+    if (packet->read_bool("unknown-flag"))
+        event_data->flags |= 1024;
+    else
+        event_data->flags &= ~1024;
+    event_data->special_death_type = packet->read_integer("special-death-type", 3);
+    long special_death_type = (event_data->special_death_type > 0 ? event_data->special_death_type : 0) < 4
+                                  ? (event_data->special_death_type > 0 ? event_data->special_death_type : 0)
+                                  : 4;
+    float maximum_body_damage = 16.0f;
+    event_data->special_death_type = special_death_type;
+    event_data->body_damage =
+        simulation_game_damage_read_quantized_real(packet, "body-damage", minimum, maximum_body_damage, 8, false);
+    event_data->shield_damage =
+        simulation_game_damage_read_quantized_real(packet, "shield-damage", minimum, 3.0f, 6, false);
+    event_data->body_part = (short)(packet->read_integer("body-part", 4) - 1);
+    event_data->node_index = (short)(packet->read_integer("node-index", 8) - 1);
+    event_data->ping_type = packet->read_integer("ping-type", 3);
+    event_data->damage_reporting_info = (unsigned char)packet->read_integer("damage-reporting-info", 8);
+    return true;
+}
+void c_simulation_damage_aftermath_event_definition::event_payload_encode(long payload_size, const void *payload,
+                                                                          c_bitstream *packet, bool use_encoding)
+{
+    const s_simulation_damage_aftermath_event_data *event_data =
+        (const s_simulation_damage_aftermath_event_data *)payload;
+    simulation_write_definition_index("damage-definition-index", packet, event_data->damage_definition_index);
+    packet->write_integer("damage-owner-player-index", event_data->damage_owner_player_index + 1, 5);
+    packet->write_bool("direction-valid", event_data->direction_valid);
+    if (event_data->direction_valid)
+        packet->write_unit_vector("direction", &event_data->direction);
+    packet->write_bool("epicenter-valid", event_data->epicenter_valid);
+    float minimum;
+    if (event_data->epicenter_valid)
+    {
+        minimum = k_dmg_zero;
+        packet->write_unit_vector("epicenter-direction", &event_data->epicenter_direction);
+        packet->write_quantized_real("epicenter-direction", event_data->epicenter_distance, minimum, k_dmg_25, 12,
+                                     false, false);
+    }
+    else
+    {
+        minimum = k_dmg_zero;
+    }
+    float maximum_scale = k_dmg_2;
+    packet->write_quantized_real("scale", event_data->scale, minimum, maximum_scale, 5, false, false);
+    packet->write_quantized_real("shake-scale", event_data->shake_scale, minimum, maximum_scale, 5, false, false);
+    packet->write_bool("shield-depleted-flag", (event_data->flags >> 1) & 1);
+    packet->write_bool("area-of-effect-flag", (event_data->flags >> 2) & 1);
+    packet->write_bool("any-damage-dealt-flag", (event_data->flags >> 3) & 1);
+    packet->write_bool("damaged-by-friendly-flag", (event_data->flags >> 4) & 1);
+    packet->write_bool("silent-flag", (event_data->flags >> 5) & 1);
+    packet->write_bool("killed-instantly-flag", (event_data->flags >> 6) & 1);
+    packet->write_bool("outside-aoe-dmg-range", (event_data->flags >> 8) & 1);
+    packet->write_bool("primary-recipient-bit", (event_data->flags >> 7) & 1);
+    packet->write_bool("unknown-flag", (event_data->flags >> 10) & 1);
+    packet->write_integer("special-death-type", event_data->special_death_type, 3);
+    float maximum_body_damage = k_dmg_16;
+    packet->write_integer("body-damage",
+                          quantize_real(event_data->body_damage, minimum, maximum_body_damage, 8, false, true), 8);
+    float maximum_shield_damage = k_dmg_3;
+    packet->m_encoded_value_bits += 8;
+    packet->write_quantized_real("shield-damage", event_data->shield_damage, minimum, maximum_shield_damage, 6, false,
+                                 true);
+    packet->write_integer("body-part", event_data->body_part + 1, 4);
+    packet->write_integer("node-index", event_data->node_index + 1, 8);
+    packet->write_integer("ping-type", event_data->ping_type, 3);
+    packet->write_integer("damage-reporting-info", event_data->damage_reporting_info, 8);
+}
+
+static __forceinline void *simulation_game_damage_object_header_block_get_with_count(long object_index,
+                                                                                     const object_datum *object,
+                                                                                     unsigned int element_size,
+                                                                                     long *count)
+{
+    *count = object->damage_section_bytes / element_size;
+    return (char *)object + object->damage_section_offset;
+}
+static __forceinline void simulation_game_damage_section_response_fire_from_simulation_event(long object_index,
+                                                                                             long damage_section_index,
+                                                                                             long response_index,
+                                                                                             long response_type)
+{
+    const s_model_damage_info *damage_info = object_get_damage_info(object_index);
+    if (damage_info)
+    {
+        s_damage_owner damage_owner = k_damage_owner_unknown;
+        if (response_type == 1)
+        {
+            s_damage_section *section = &((s_damage_section *)damage_info->sections.address)[damage_section_index];
+            s_instantaneous_damage_response *response =
+                &((s_instantaneous_damage_response *)section->responses.address)[response_index];
+            damage_spawn_effect_from_marker_name(response->delay_effect.index, object_index, &damage_owner,
+                                                 response->delay_effect_marker, TEST_BIT(response->flags, 20), false);
+        }
+        else
+        {
+            s_damage_response_data context;
+            context.section_ref = 0;
+            memset(&context.definition, 0, sizeof(context) - sizeof(context.section_ref));
+            damage_handle_section_response(damage_info, object_index, &damage_owner, 0, damage_section_index,
+                                           response_index, &context);
+        }
+    }
+}
+bool c_simulation_damage_section_response_event_definition::apply_game_event(long reference_gamestate_count,
+                                                                             long const *gamestate_indices,
+                                                                             long payload_size, void const *payload)
+{
+    bool result = false;
+    const s_simulation_damage_section_response_event_data *data =
+        (const s_simulation_damage_section_response_event_data *)payload;
+    long object_index = -1;
+    if (gamestate_indices[0] != -1)
+        object_index = simulation_gamestate_entity_get_object_index(gamestate_indices[0]);
+    if (object_index != -1)
+    {
+        object_datum *object = object_get(object_index);
+        s_object_definition *object_definition = TAG_GET('obje', s_object_definition, object->definition_index);
+        if (object_definition->model.index != -1)
+        {
+            long damage_section_count = 0;
+            s_damage_object_section_state *damage_sections =
+                (s_damage_object_section_state *)simulation_game_damage_object_header_block_get_with_count(
+                    object_index, object, sizeof(s_damage_object_section_state), &damage_section_count);
+            if (data->damage_section_index >= 0 && data->damage_section_index < damage_section_count)
+            {
+                s_damage_section *section = 0;
+                s_model_definition *model_definition =
+                    TAG_GET('mode', s_model_definition, object_definition->model.index);
+                s_model_damage_info *damage_info = (s_model_damage_info *)model_definition->damage_info.address;
+                if (model_definition->damage_info.count > 0)
+                {
+                    section = &((s_damage_section *)damage_info->sections.address)[data->damage_section_index];
+                    if (data->response_index >= 0 && data->response_index < section->responses.count)
+                    {
+                        if (data->response_type >= 0 && data->response_type < 2)
+                        {
+                            s_damage_object_section_state *damage_section =
+                                &damage_sections[data->damage_section_index];
+                            s_instantaneous_damage_response *response =
+                                &((s_instantaneous_damage_response *)section->responses.address)[data->response_index];
+                            if (!TEST_BIT(damage_section->flags, data->response_index))
+                            {
+                                if (data->response_type != 1 || response->delay_effect.index != -1)
+                                {
+                                    simulation_game_damage_section_response_fire_from_simulation_event(
+                                        object_index, data->damage_section_index, data->response_index,
+                                        data->response_type);
+                                    result = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
+static __forceinline player_datum *simulation_game_damage_try_player(s_data_array *data, long absolute_index)
+{
+    player_datum *result = 0;
+    if (absolute_index >= 0 && absolute_index < data->first_unallocated)
+    {
+        player_datum *player = (player_datum *)(data->data + absolute_index * data->size);
+        if (player->identifier != 0)
+            result = player;
+    }
+    return result;
+}
+
+bool c_simulation_damage_aftermath_event_definition::apply_game_event(long reference_gamestate_count,
+                                                                      const long *gamestate_indices, long payload_size,
+                                                                      const void *payload)
+{
+    const s_simulation_damage_aftermath_event_data *event_data =
+        (const s_simulation_damage_aftermath_event_data *)payload;
+    long object_index = -1;
+    long second_object_index = -1;
+    bool result = false;
+    if (gamestate_indices[0] != -1)
+        object_index = simulation_gamestate_entity_get_object_index(gamestate_indices[0]);
+    if (gamestate_indices[1] != -1)
+        second_object_index = simulation_gamestate_entity_get_object_index(gamestate_indices[1]);
+    if (object_index != -1)
+    {
+        long owner_player_index = -1;
+        long team = -1;
+        long absolute_player_index = event_data->damage_owner_player_index;
+        if (absolute_player_index != -1)
+        {
+            player_datum *player = simulation_game_damage_try_player(tls_player_data(), absolute_player_index);
+            if (player)
+            {
+                team = player->configuration.host.team;
+                owner_player_index = ((long)player->identifier << 16) | absolute_player_index;
+            }
+        }
+        if (tag_try_and_get_unsafe(0x6a707421, event_data->damage_definition_index) != 0)
+        {
+            real_point3d origin;
+            s_damage_aftermath_result_data result_data;
+            memset(&result_data, 0, sizeof(result_data));
+            result_data.owner.set(second_object_index, owner_player_index, team);
+            result_data.damage_definition_index = event_data->damage_definition_index;
+            if (event_data->direction_valid)
+                result_data.direction = event_data->direction;
+            result_data.flags = event_data->flags;
+            result_data.scale = event_data->scale;
+            result_data.shake_scale = event_data->shake_scale;
+            result_data.ping_type = event_data->ping_type;
+            result_data.body_part = event_data->body_part;
+            result_data.node_index = event_data->node_index;
+            float body_damage = event_data->body_damage;
+            float shield_damage = event_data->shield_damage;
+            result_data.body_damage = body_damage;
+            result_data.shield_damage = shield_damage;
+            result_data.reporting_info = event_data->damage_reporting_info;
+            object_get_origin(object_index, &origin);
+            if (event_data->epicenter_valid)
+            {
+                real_vector3d offset;
+                scale_vector3d(&event_data->epicenter_direction, event_data->epicenter_distance, &offset);
+                result_data.epicenter.x = offset.i + origin.x;
+                result_data.epicenter.y = offset.j + origin.y;
+                result_data.epicenter.z = offset.k + origin.z;
+            }
+            else
+                result_data.epicenter = origin;
+            float zero = 0.0f;
+            result_data.distance = zero;
+            if (TEST_BIT((long)result_data.flags, 1))
+                object_set_shield_depleted(object_index, true, damage_owner_unknown());
+            if (((1 << object_get_type(object_index)) & 0x1003) != 0 && (shield_damage > zero || body_damage > zero))
+                ((unit_datum *)object_get_and_verify_type(object_index, NONE))->unit.last_damage_time =
+                    tls_game_time_globals()->time;
+            object_apply_damage_aftermath(object_index, &result_data);
+            if (((1 << object_get_type(object_index)) & 1) != 0 && event_data->special_death_type != 0)
+            {
+                ((unit_datum *)object_get_and_verify_type(object_index, NONE))->unit.death_state =
+                    (unsigned char)event_data->special_death_type;
+                biped_died(object_index, event_data->node_index, &event_data->direction, false, true);
+            }
+        }
+        result = true;
+    }
+    return result;
+}
+
+static_assert(sizeof(s_simulation_breakable_surface_group_state_data) == 4 &&
+                  sizeof(s_simulation_breakable_surface_group_creation_data) == 2,
+              "simulation_breakable_surface_group_data_size");
+
+e_simulation_entity_type c_simulation_breakable_surface_group_entity_definition::entity_type()
+{
+    return _simulation_entity_type_breakable_surface_group;
+}
+
+long c_simulation_breakable_surface_group_entity_definition::state_data_size()
+{
+    return 4;
+}
+
+long c_simulation_breakable_surface_group_entity_definition::creation_data_size()
+{
+    return 2;
+}
+
+long c_simulation_breakable_surface_group_entity_definition::update_flag_count()
+{
+    return 1;
+}
+
+unsigned long c_simulation_breakable_surface_group_entity_definition::initial_update_mask()
+{
+    return 1;
+}
+
+bool c_simulation_breakable_surface_group_entity_definition::entity_replication_required_for_view_activation(
+    const s_simulation_entity *entity)
+{
+    return true;
+}
+
+bool c_simulation_breakable_surface_group_entity_definition::entity_type_is_gameworld_object()
+{
+    return false;
+}
+
+bool c_simulation_breakable_surface_group_entity_definition::entity_can_be_created(
+    const s_simulation_entity *entity, const s_simulation_view_telemetry_data *telemetry)
+{
+    return true;
+}
+
+long c_simulation_breakable_surface_group_entity_definition::creation_minimum_required_bits(
+    const s_simulation_entity *entity, const s_simulation_view_telemetry_data *telemetry)
+{
+    return 16;
+}
+
+long c_simulation_breakable_surface_group_entity_definition::update_minimum_required_bits(
+    const s_simulation_entity *entity, const s_entity_update_data *update)
+{
+    return 33;
+}
+
+bool c_simulation_breakable_surface_group_entity_definition::entity_state_lossy_compare(void *first, void *second,
+                                                                                        long size)
+{
+    return true;
+}
+
+bool c_simulation_breakable_surface_group_entity_definition::entity_creation_lossy_compare(void *first, void *second,
+                                                                                           long size)
+{
+    return true;
+}
+
+void c_simulation_breakable_surface_group_entity_definition::rotate_entity_indices(const s_simulation_entity *entity) {}
+
+void c_simulation_breakable_surface_group_entity_definition::prepare_creation_data_for_gameworld(long size,
+                                                                                                 void *creation_data)
+{
+}
+
+void c_simulation_breakable_surface_group_entity_definition::prepare_state_data_for_gameworld(unsigned long update_mask,
+                                                                                              long size, void *state)
+{
+}
+
+bool c_simulation_breakable_surface_group_entity_definition::delete_game_entity(long gamestate_index)
+{
+    bool result = false;
+    if (gameworld_attachment_valid(gamestate_index))
+        result = true;
+    return result;
+}
+
+bool c_simulation_breakable_surface_group_entity_definition::promote_game_entity_to_authority(long gamestate_index)
+{
+    bool result = false;
+    if (gameworld_attachment_valid(gamestate_index))
+        result = true;
+    return result;
+}
