@@ -175,7 +175,14 @@ set(halo3_system_includes
     "${HALO3_PORT}/sdk/xdk-compat/include/xbox"
     "${halo3_sdk_headers}")
 
+# Multiplayer bots on the 64-bit targets. HALO3_BOTS_ENABLED and the two hook headers applied below are one switch:
+# with the define, the simulation watcher drops the lobby's virtual bot peers from its machine list and keeps bot
+# players only through the roster that bot_initialize_for_new_map builds (map_hook.h) and bot_machine_is_active
+# activates (activation_hook.h). The define without the hooks removes every bot at match start, so the round ends at
+# once with the remaining human team as the winner.
+set(HALO3_BOTS OFF)
 if(HALO3_PORT_ARCH MATCHES "^(x86_64|aarch64)$")
+  set(HALO3_BOTS ON)
   list(APPEND halo3_defines HALO3_BOTS_ENABLED=1)
 endif()
 file(GLOB_RECURSE halo3_units RELATIVE "${HALO3_REPO}" CONFIGURE_DEPENDS
@@ -203,7 +210,7 @@ endforeach()
 list(LENGTH halo3_sources halo3_unit_count)
 message(STATUS "halo3: ${halo3_unit_count} units, target ${HALO3_PORT_TARGET}")
 
-if(HALO3_PORT_ARCH STREQUAL "x86_64")
+if(HALO3_BOTS)
   set_property(SOURCE "${HALO3_REPO}/source/main/main_game.cpp" APPEND PROPERTY COMPILE_OPTIONS
                -include "${HALO3_PORT}/sdk/bots/map_hook.h")
   set_property(SOURCE "${HALO3_REPO}/source/game/players.cpp" APPEND PROPERTY COMPILE_OPTIONS
