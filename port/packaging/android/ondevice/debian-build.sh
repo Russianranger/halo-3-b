@@ -195,7 +195,12 @@ if [ "$jobs" -gt "$cpus" ]; then jobs=$cpus; fi
 JOBS=${JOBS:-$jobs}
 export JOBS
 echo "Using $JOBS parallel jobs ($cpus cores, $(( mem_kb / 1024 )) MB RAM). Set JOBS=N to change this."
+# The toolchain file also runs inside CMake's compiler-test projects, which see the environment but not -D values.
+# Ninja reruns CMake when build files change, so this stays exported for the build too.
+export ANDROID_NDK_HOME=$NDK
 if [ ! -f "$BUILD/build.ninja" ]; then
+  # Nothing has been built without build.ninja; drop what a failed configure left so it can't carry over.
+  rm -rf "$BUILD/CMakeCache.txt" "$BUILD/CMakeFiles"
   cmake -S "$SRC/port/build" -B "$BUILD" -G Ninja \
     --toolchain "$SRC/port/build/toolchains/aarch64-linux-android.cmake" \
     -DANDROID_NDK="$NDK" -DANDROID_USE_LEGACY_TOOLCHAIN_FILE=ON \
