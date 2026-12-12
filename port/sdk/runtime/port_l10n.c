@@ -1629,6 +1629,12 @@ static const char *const k_l10n[PORT_L10N_STR_COUNT][PORT_L10N_LANG_COUNT] = {
         "訪客無法獲得成就。",
         "Convidados não ganham conquistas."
     },
+    [PORT_L10N_GUIDE_SERVICE_RECORD] = { "Service Record" },
+    [PORT_L10N_GUIDE_SERVICE_RECORD_TAB] = { "Record" },
+    [PORT_L10N_GUIDE_SERVICE_RECORD_ABOUT] = {
+        "Your multiplayer games' stats and ranks, per game type: custom games with bots count."
+    },
+    [PORT_L10N_GUIDE_WHY_GUESTS_NO_RECORD] = { "Guests do not keep a Service Record." },
     [PORT_L10N_GUIDE_WHY_GAMERTAG_RULES] = {
         "Use 1 to 15 letters, digits or spaces. Start with a letter.",
         "1〜15文字の英数字・スペースを使用してください (先頭は英字)。",

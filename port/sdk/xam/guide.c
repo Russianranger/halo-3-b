@@ -167,14 +167,17 @@ enum { k_friends_none, k_friends_reading, k_friends_read, k_friends_unsupported,
 static const int k_blade_title_ids[GUIDE_BLADE_COUNT] = {
     PORT_L10N_GUIDE_ACHIEVEMENTS, PORT_L10N_GUIDE_FRIENDS, PORT_L10N_GUIDE_RECENT_PLAYERS, PORT_L10N_GUIDE_MESSAGES,
     PORT_L10N_GUIDE_COMPOSE_MESSAGE, PORT_L10N_GUIDE_INVITE_TO_GAME, PORT_L10N_GUIDE_FRIEND_REQUEST,
-    PORT_L10N_GUIDE_GAMER_CARD, PORT_L10N_GUIDE_PLAYER_REVIEW,
+    PORT_L10N_GUIDE_GAMER_CARD, PORT_L10N_GUIDE_PLAYER_REVIEW, PORT_L10N_GUIDE_SERVICE_RECORD,
 };
 // ... as LB / RB's tabs name them: the four social tabs fit a single card
 static const int k_blade_tab_ids[GUIDE_BLADE_COUNT] = {
     PORT_L10N_GUIDE_ACHIEVEMENTS, PORT_L10N_GUIDE_FRIENDS, PORT_L10N_GUIDE_PLAYERS_TAB, PORT_L10N_GUIDE_MESSAGES,
     PORT_L10N_GUIDE_COMPOSE_MESSAGE, PORT_L10N_GUIDE_INVITE_TO_GAME, PORT_L10N_GUIDE_FRIEND_REQUEST,
-    PORT_L10N_GUIDE_GAMER_CARD, PORT_L10N_GUIDE_PLAYER_REVIEW,
+    PORT_L10N_GUIDE_GAMER_CARD, PORT_L10N_GUIDE_PLAYER_REVIEW, PORT_L10N_GUIDE_SERVICE_RECORD_TAB,
 };
+
+// The Service Record's page being shown (port_guide_service_record), under the lock.
+static guide_record_page g_record_page;
 
 static struct {
     volatile char busy;
@@ -896,6 +899,23 @@ static void friend_items(int blade, guide_item *items, int *count)
     }
 }
 
+// The rows of Service Record page `page` (g_record_page, refilled) as the page's items: a row that opens a card, or a
+// stat to read.
+static void record_items(unsigned long user, int page, guide_item *items, int *count)
+{
+    port_guide_service_record((unsigned int)user, page, &g_record_page);
+    for (unsigned int i = 0; i < g_record_page.row_count && i < GUIDE_ITEMS && *count < GUIDE_ITEMS; i++) {
+        const guide_record_row *row = &g_record_page.rows[i];
+        guide_item *item = &items[(*count)++];
+        item->id = row->link != GUIDE_RECORD_NONE ? GUIDE_ITEM_RECORD : GUIDE_ITEM_INFO;
+        item->arg = (unsigned long)(long)row->link;
+        copy(item->text, GUIDE_LABEL, row->text);
+        copy(item->detail, GUIDE_LABEL, row->detail);
+        copy(item->about, sizeof(item->about), row->about);
+        item->enabled = 1;
+    }
+}
+
 static int build_level_items(int pane_index, const guide_level *level, guide_item *items)
 {
     __builtin_memset(items, 0, sizeof(guide_item) * GUIDE_ITEMS);
@@ -929,6 +949,7 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
             { GUIDE_ITEM_CONNECT_LIVE, 0, -1 },
             { GUIDE_ITEM_PROFILES, 0, PORT_L10N_GUIDE_PROFILES },
             { GUIDE_ITEM_BLADE, GUIDE_BLADE_ACHIEVEMENTS, PORT_L10N_GUIDE_ACHIEVEMENTS },
+            { GUIDE_ITEM_BLADE, GUIDE_BLADE_SERVICE_RECORD, PORT_L10N_GUIDE_SERVICE_RECORD },
             { GUIDE_ITEM_BLADE, GUIDE_BLADE_FRIENDS, PORT_L10N_GUIDE_FRIENDS },
             { GUIDE_ITEM_BLADE, GUIDE_BLADE_PLAYERS, PORT_L10N_GUIDE_RECENT_PLAYERS },
             { GUIDE_ITEM_BLADE, GUIDE_BLADE_MESSAGES, PORT_L10N_GUIDE_MESSAGES },
@@ -950,6 +971,12 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
                        info.kind == PORT_SIGNIN_GUEST) {
                 item->enabled = 0;
                 item->why = port_l10n_get(PORT_L10N_GUIDE_WHY_GUESTS_NO_ACH);
+            } else if (item->id == GUIDE_ITEM_BLADE && k_menu[i].blade == GUIDE_BLADE_SERVICE_RECORD &&
+                       info.kind == PORT_SIGNIN_GUEST) {
+                item->enabled = 0;
+                item->why = port_l10n_get(PORT_L10N_GUIDE_WHY_GUESTS_NO_RECORD);
+            } else if (item->id == GUIDE_ITEM_BLADE && k_menu[i].blade == GUIDE_BLADE_SERVICE_RECORD) {
+                copy(item->about, sizeof(item->about), port_l10n_get(PORT_L10N_GUIDE_SERVICE_RECORD_ABOUT));
             } else if (item->id == GUIDE_ITEM_BLADE && k_menu[i].blade == GUIDE_BLADE_MESSAGES) {
                 const unsigned long invites = port_invite_inbox_count();
                 if (invites != 0) {
@@ -1094,7 +1121,12 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
                 copy(item->text, GUIDE_LABEL, port_l10n_get(k_review_choice_ids[i]));
                 item->enabled = 1;
             }
+        } else if (level->arg == GUIDE_BLADE_SERVICE_RECORD) {
+            record_items(user, GUIDE_RECORD_OVERVIEW, items, &count);
         }
+        break;
+    case GUIDE_PAGE_RECORD:
+        record_items(user, level->arg, items, &count);
         break;
     case GUIDE_PAGE_LOBBY_CODE: {
         guide_item *item = &items[count++];
@@ -1330,6 +1362,10 @@ static void blade_text(int pane_index, int blade, guide_view_pane *view)
             append(view->body, GUIDE_TEXT, port_l10n_get(PORT_L10N_GUIDE_REVIEW_PROMPT));
         break;
     }
+    case GUIDE_BLADE_SERVICE_RECORD:
+        port_guide_service_record((unsigned int)pane_user(pane_index), GUIDE_RECORD_OVERVIEW, &g_record_page);
+        copy(view->body, GUIDE_TEXT, g_record_page.body);
+        break;
     default:
         break;
     }
@@ -1433,6 +1469,12 @@ static void pane_view(int pane_index, guide_view_pane *view)
     case GUIDE_PAGE_BLADE:
         copy(view->title, GUIDE_LABEL, port_l10n_get(k_blade_title_ids[level->arg]));
         blade_text(pane_index, level->arg, view);
+        break;
+    case GUIDE_PAGE_RECORD:
+        port_guide_service_record((unsigned int)user, level->arg, &g_record_page);
+        copy(view->title, GUIDE_LABEL,
+             g_record_page.title[0] != 0 ? g_record_page.title : port_l10n_get(PORT_L10N_GUIDE_SERVICE_RECORD));
+        copy(view->body, GUIDE_TEXT, g_record_page.body);
         break;
     case GUIDE_PAGE_KEYBOARD:
         copy(view->title, GUIDE_LABEL,
@@ -1612,6 +1654,14 @@ PORT_MS_ABI guide_view_word guide_view_get(guide_view *view)
 unsigned long guide_revision(void) { return __atomic_load_n(&g_guide.revision, __ATOMIC_ACQUIRE); }
 
 unsigned long guide_page_serial(void) { return __atomic_load_n(&g_guide.page_serial, __ATOMIC_ACQUIRE); }
+
+PORT_MS_ABI void guide_record_changed(void)
+{
+    guide_lock();
+    if (g_guide.open) // what the Service Record's pages show is read again
+        __atomic_store_n(&g_guide.revision, g_guide.revision + 1, __ATOMIC_RELEASE);
+    guide_unlock();
+}
 
 PORT_MS_ABI int guide_showing(void) { return __atomic_load_n(&g_guide.open, __ATOMIC_ACQUIRE); }
 
@@ -1846,6 +1896,9 @@ static void choose(int pane_index, guide_effects *fx)
         break;
     case GUIDE_ITEM_BLADE:
         push_page(pane_index, GUIDE_PAGE_BLADE, (int)item->arg, fx);
+        break;
+    case GUIDE_ITEM_RECORD:
+        push_page(pane_index, GUIDE_PAGE_RECORD, (int)(long)item->arg, fx);
         break;
     case GUIDE_ITEM_SIGN_OUT: {
         char name[GUIDE_LABEL];

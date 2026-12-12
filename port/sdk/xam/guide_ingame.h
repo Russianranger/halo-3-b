@@ -12,10 +12,10 @@
 // window_windows.c), as the guide's own window would take them: guide_ingame_key / guide_ingame_pointer. Headless runs
 // reach the same entries through HALO3_INPUT_SCRIPT's window entries (port/sdk/input/keyboard_mouse.c).
 // HALO3_GUIDE_SHOW="<page>@<ms>,..." (diagnostics) opens sample requests for the pages Halo 3 never opens itself:
-// messagebox, devices, achievements, friends, players, messages; and makes two things happen that otherwise
-// take a campaign mission or a second PC: "achievement" earns user 0 the first achievement its profile lacks, through
-// XUserWriteAchievements (the Achievement Unlocked toast follows), "invite" delivers a sample game invite to the
-// inbox, as Live's poll would (the Game Invite toast follows) (guide_ingame.c).
+// messagebox, devices, achievements, friends, players, messages, record (the Service Record); and makes two things
+// happen that otherwise take a campaign mission or a second PC: "achievement" earns user 0 the first achievement its
+// profile lacks, through XUserWriteAchievements (the Achievement Unlocked toast follows), "invite" delivers a sample
+// game invite to the inbox, as Live's poll would (the Game Invite toast follows) (guide_ingame.c).
 //
 // The renderer uses MSVC layout and the Linux host uses System V layout. The shared view, hit regions and toast
 // contain only 32-bit scalars and byte arrays so their layouts match on both targets.
@@ -123,6 +123,8 @@ enum guide_toast_kind {
     GUIDE_TOAST_INVITE,      // title "Game Invite", text who invited, hint how to accept
     GUIDE_TOAST_SIGNIN,      // online gamertag when the system sign-in dialog closes
     GUIDE_TOAST_UPDATE,      // title "Update Available", text newer release version
+    GUIDE_TOAST_PROMOTION,   // the Service Record: a rank or skill level up (with the promotion's sound)
+    GUIDE_TOAST_RECORD,      // the Service Record: a game counted
 };
 
 // Room for the toasts of a whole achievement write (Halo 3 writes one user's at a time: up to 79 with ODST DLC) and

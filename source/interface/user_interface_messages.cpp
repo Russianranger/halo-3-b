@@ -305,10 +305,16 @@ extern "C" void invite_lobby_update(void);
 // repeat timing read, once per UI update (port/probe/extra/guide_menu.cpp), after the game's own menus' input.
 extern "C" void guide_menu_update(void);
 
+// PC (port/app/features/custom_service_record.cpp): the custom games Service Record, once per UI update: multiplayer
+// games counted for the signed-in profiles as their results become final (or as a game is left), and each profile's
+// rank given to the game as its Xbox Live statistics would be.
+extern "C" void custom_service_record_update(void);
+
 void update_xenon_messages()
 {
     invite_lobby_update();
     guide_menu_update();
+    custom_service_record_update();
     c_window_manager *window_manager = &g_window_manager;
     c_message_globals *globals = message_globals_get();
     void *notification = globals->notification_handle;

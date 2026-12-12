@@ -210,6 +210,7 @@ static void samples_parse(void)
         { "messagebox", k_sample_message_box }, { "devices", k_sample_devices },
         { "achievements", GUIDE_BLADE_ACHIEVEMENTS }, { "friends", GUIDE_BLADE_FRIENDS },
         { "players", GUIDE_BLADE_PLAYERS }, { "messages", GUIDE_BLADE_MESSAGES },
+        { "record", GUIDE_BLADE_SERVICE_RECORD },
         { "achievement", k_sample_achievement }, { "invite", k_sample_invite },
     };
     while (text != 0 && *text != 0 && g_samples.count < GUIDE_SAMPLES) {
@@ -611,10 +612,12 @@ PORT_MS_ABI int guide_ingame_toast_frame(unsigned int now, int drawable, guide_t
     if (!g_toasts.started && g_toasts.count > 0 && drawable && !g_toasts.gap) {
         g_toasts.started = 1;
         g_toasts.shown = 0;
-        // it pops in with Halo 3's own fanfare: a promotion's for an achievement, the party-up for an invite
+        // it pops in with Halo 3's own fanfare: a promotion's for an achievement (and a Service Record promotion), the
+        // party-up for an invite; a game counted in the Service Record pops in quietly
         if (g_toasts.queue[0].kind == GUIDE_TOAST_INVITE)
             chime = GUIDE_SOUND_PARTY_UP;
-        else if (g_toasts.queue[0].kind == GUIDE_TOAST_ACHIEVEMENT || g_toasts.queue[0].kind == GUIDE_TOAST_UPDATE)
+        else if (g_toasts.queue[0].kind == GUIDE_TOAST_ACHIEVEMENT || g_toasts.queue[0].kind == GUIDE_TOAST_UPDATE ||
+                 g_toasts.queue[0].kind == GUIDE_TOAST_PROMOTION)
             chime = GUIDE_SOUND_RANK_UP;
     }
     g_toasts.last = now;

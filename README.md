@@ -14,6 +14,7 @@ No proprietary game assets or Microsoft XDK files are included. Supply your own 
 - **High frame rate:** 30, 60, 120, 144, 240 FPS, or uncapped rendering with bit-exact 30 Hz simulation and 240 Hz Saved Film determinism.
 - **Controls and split-screen:** Raw mouse input, MCC Modern and Classic presets, full keyboard/mouse rebinding across gameplay, vehicles, Forge, Theater, and menus, plus 1-4 player local split-screen and controllers.
 - **Multiplayer and media:** System Link over UDP, SlopBox Live, voice chat, Theater films/clips/screenshots, Bink video, and XMA2 audio.
+- **Service Record for offline play:** Custom games with bots (and System Link) earn per-game-type skill levels, EXP, and Halo 3 ranks, with stat cards in the Guide. See [Service Record](#service-record).
 
 ## Install & Play
 
@@ -65,6 +66,16 @@ Common CLI flags (pass `--help` for all options):
 | `--fps N` | Frame rate cap |
 | `--players 1..4` / `--coop-4p` | Local split-screen and 4-player Campaign co-op |
 | `--live URL` / `--lan` | Online server URL or System Link LAN |
+
+## Service Record
+
+Multiplayer games you play offline count toward a Service Record kept for each signed-in profile, including custom games against bots and System Link games. Guests don't keep one.
+
+- **Ranks per game type:** Each game type (Slayer, Capture the Flag, Oddball, King of the Hill, Juggernaut, Territories, Assault, Infection, VIP) has its own skill level from 1 to 50. The level comes from a TrueSkill estimate that each game updates. Bots play at their difficulty's skill: Easy 5, Normal 18, Heroic 32, Legendary 42, and Mythic 50. Beating tougher bots raises your level further, and as in Halo 3's ranked playlists, it moves at most one level per game.
+- **EXP and rank:** Each win earns 1 EXP. Your EXP and highest skill give you a Halo 3 rank (Recruit and up), worked out with the game's own thresholds, both for each game type and for the profile as a whole. The profile's rank is also handed to Halo 3 the way Xbox Live statistics were, so the game's own rank displays can show it, such as the lobby's rank insignia, the player details, and the Start menu's Service Record. If SlopBox Live supplies its own statistics, those are left in place.
+- **Stat cards:** Open the Guide and choose **Service Record**. You get your rank and the progress needed for the next one, a card for each game type, an all-types card, and a card for your last game. The cards show games, wins, losses, ties, quits, kills, deaths, assists, K/D, sprees, score, time alive, each game type's own objectives, and every medal.
+- **What counts:** A game counts once its results are final, if it lasted at least a minute and had at least one opponent. Forge and Theater films are never counted. Quitting a game after its first minute counts as a loss. That rule only applies when no players from other consoles are in the game.
+- **Storage:** Records are saved under the data directory at `profiles/<profile XUID>/custom_service_record.bin`. Set `HALO3_SERVICE_RECORD=0` to turn the feature off. The bookkeeping has host tests: `c++ -std=c++17 -Iport/sdk -o /tmp/srt port/tools/service_record_test.cpp && /tmp/srt`.
 
 ## Building from Source
 

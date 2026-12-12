@@ -81,6 +81,7 @@ enum guide_blade {
     GUIDE_BLADE_FRIEND_REQUEST, // XShowFriendRequestUI
     GUIDE_BLADE_GAMERCARD,      // XShowGamerCardUI
     GUIDE_BLADE_REVIEW,         // XShowPlayerReviewUI
+    GUIDE_BLADE_SERVICE_RECORD, // the port's own: the custom games Service Record (port_guide_service_record)
     GUIDE_BLADE_COUNT
 };
 
@@ -100,6 +101,7 @@ enum guide_page {
     GUIDE_PAGE_CATEGORY,   // Settings subpage
     GUIDE_PAGE_LANGUAGE,   // Console / Disc Language selector
     GUIDE_PAGE_KEYBOARD,   // XShowKeyboardUI: in-game virtual keyboard
+    GUIDE_PAGE_RECORD,     // a Service Record card (page_arg: port_guide_service_record's page)
 };
 
 enum guide_item_id {
@@ -139,6 +141,7 @@ enum guide_item_id {
     GUIDE_ITEM_KEYBOARD_CANCEL, // XShowKeyboardUI: cancel
     GUIDE_ITEM_LANGUAGE_MENU,   // open GUIDE_PAGE_LANGUAGE
     GUIDE_ITEM_LANGUAGE_CHOICE, // arg: index into guide language choice table
+    GUIDE_ITEM_RECORD,          // arg: the Service Record card it opens (GUIDE_PAGE_RECORD)
 };
 
 // How a request ended (guide_request::done).
@@ -363,6 +366,32 @@ typedef struct guide_achievement {
 } guide_achievement;
 typedef char guide_achievement_layout[sizeof(guide_achievement) == 272 ? 1 : -1]; // no 64-bit member: alike in both ABIs
 PORT_MS_ABI unsigned int port_guide_achievements(unsigned int user_index, guide_achievement *out, unsigned int capacity);
+
+// The custom games Service Record of user `user_index` (port/app/features/custom_service_record.cpp): the blade's own
+// page (GUIDE_RECORD_OVERVIEW: the profile's rank and a row per game type), every game type together, the last game
+// counted, or a game type's card (1..10, e_game_engine_type). Rows that open a card link to it; the others are stats.
+#define GUIDE_RECORD_OVERVIEW (-1)
+#define GUIDE_RECORD_ALL (-2)
+#define GUIDE_RECORD_LAST (-3)
+#define GUIDE_RECORD_NONE (-100) // a row that opens nothing
+typedef struct guide_record_row {
+    int link;                    // the card choosing the row opens, GUIDE_RECORD_NONE
+    char text[GUIDE_LABEL];      // UTF-8
+    char detail[GUIDE_LABEL];    // right-aligned: the value
+    char about[GUIDE_LABEL * 2]; // the hint while it is selected, "" for none
+} guide_record_row;
+typedef char guide_record_row_layout[sizeof(guide_record_row) == 4 + 4 * GUIDE_LABEL ? 1 : -1]; // alike in both ABIs
+typedef struct guide_record_page {
+    char title[GUIDE_LABEL];     // "" keeps the guide's
+    char body[GUIDE_TEXT];       // over the rows ('\n' breaks lines)
+    unsigned int row_count;
+    guide_record_row rows[GUIDE_ITEMS];
+} guide_record_page;
+// Fills `out` (any thread; called with the guide's lock held). Returns 1, or 0 with only a body saying why there is no
+// record to show (nobody signed in, a guest, still being read).
+PORT_MS_ABI int port_guide_service_record(unsigned int user_index, int page, guide_record_page *out);
+// The record changed (a game counted, a profile's record read): a guide showing it redraws. Any thread.
+PORT_MS_ABI void guide_record_changed(void);
 
 #ifdef __cplusplus
 }
