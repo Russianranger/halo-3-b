@@ -2,7 +2,7 @@
 # Stage 2 of build-on-phone.sh. Runs inside the proot Debian container, with the Termux home mounted at /root.
 #
 # Installs the toolchain (Debian packages, LLVM 22 from apt.llvm.org, the Android NDK's headers and libraries, Odin),
-# converts default.xex to default.pe, builds libhalo3.so from this checkout, puts it into the latest official APK,
+# converts default.xex to default.pe, builds libhalo3.so from this checkout, puts it into the matching official APK,
 # and signs that with a key kept in the work folder. Finished steps are skipped when the tool runs again, and the
 # build resumes where it stopped.
 set -euo pipefail
@@ -26,6 +26,9 @@ NDK_VERSION=r28c
 NDK_SHA1=a7b54a5de87fecd125a17d54f73c446199e72a64
 ODIN_TAG=dev-2026-11a
 UPSTREAM=${HALO3_UPSTREAM:-summers-aaron/halo-3}
+# The official release whose Android app (Java code, resources, shader data) matches this checkout. The rebuilt
+# library goes into that release's APK, so change this together with the source.
+APK_RELEASE=${HALO3_APK_RELEASE:-v0.11.2}
 UPDATE_URL=${HALO3_UPDATE_URL:-https://api.github.com/repos/Russianranger/halo-3-b/releases?per_page=20}
 APK_OUT=$OUT/Halo3-botfix-arm64.apk
 
@@ -99,25 +102,27 @@ if [ ! -f "$NDK/.halo3-ready" ]; then
       "$NDK/sources/android/native_app_glue/android_native_app_glue.c"; do
     [ -e "$need" ] || die "the NDK is missing $need"
   done
-  mkdir -p "$TC/bin"
-  # Fill the NDK's host-compiler slot with ARM64 LLVM. Links use lld, as the NDK's own clang does by default.
-  for driver in clang clang++; do
-    cat > "$TC/bin/$driver" <<EOF
+  touch "$NDK/.halo3-ready"
+  rm -f "$zip"
+fi
+# Fill the NDK's host-compiler slot (the NDK's CMake files look there on any Linux host) with ARM64 LLVM, rewritten
+# on every run. Links get the defaults the NDK's own clang has built in: lld, compiler-rt and libunwind. Debian's
+# clang would otherwise link libgcc, which Android doesn't have.
+mkdir -p "$TC/bin"
+for driver in clang clang++; do
+  cat > "$TC/bin/$driver" <<EOF
 #!/bin/sh
 for arg in "\$@"; do
   case "\$arg" in -c|-S|-E|-M|-MM) exec "$LLVM/bin/$driver" "\$@" ;; esac
 done
-exec "$LLVM/bin/$driver" -fuse-ld=lld "\$@"
+exec "$LLVM/bin/$driver" -fuse-ld=lld -rtlib=compiler-rt --unwindlib=libunwind "\$@"
 EOF
-    chmod 755 "$TC/bin/$driver"
-  done
-  for tool in ld.lld lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-ranlib llvm-readelf llvm-readobj llvm-strip \
-      llvm-size llvm-symbolizer; do
-    if [ -e "$LLVM/bin/$tool" ]; then ln -sf "$LLVM/bin/$tool" "$TC/bin/$tool"; fi
-  done
-  touch "$NDK/.halo3-ready"
-  rm -f "$zip"
-fi
+  chmod 755 "$TC/bin/$driver"
+done
+for tool in ld.lld lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-ranlib llvm-readelf llvm-readobj llvm-strip \
+    llvm-size llvm-symbolizer; do
+  if [ -e "$LLVM/bin/$tool" ]; then ln -sf "$LLVM/bin/$tool" "$TC/bin/$tool"; fi
+done
 # Android's compiler-rt and libunwind come from the NDK; LLVM's own packages only carry the Linux ones.
 resource=$("$LLVM/bin/clang" -print-resource-dir)
 if [ ! -f "$resource/lib/linux/libclang_rt.builtins-aarch64-android.a" ]; then
@@ -203,10 +208,10 @@ fi
 ninja -C "$BUILD" -j "$JOBS" halo3
 [ -s "$BUILD/libhalo3.so" ] || die "the build finished without libhalo3.so"
 
-step "Official APK to rebuild"
-official=$DL/official.apk
+step "Official $APK_RELEASE APK to rebuild"
+official=$DL/official-${APK_RELEASE//[^A-Za-z0-9._-]/_}.apk
 if [ ! -s "$official" ]; then
-  if listing=$(github "repos/$UPSTREAM/releases?per_page=20") &&
+  if listing=$(github "repos/$UPSTREAM/releases/tags/$APK_RELEASE") &&
       picks=$(printf '%s' "$listing" | python3 "$tools_py" pick-apk); then
     eval "$picks"
     echo "Using $APK_NAME from release $APK_TAG of $UPSTREAM"
@@ -229,11 +234,8 @@ if [ ! -s "$official" ]; then
       echo "warning: the release has no checksum for the APK"
     fi
     cp -f "$download" "$official"
-  elif [ -s "$W/official-local.apk" ]; then
-    echo "GitHub wasn't reachable; using the official APK from your Download folder."
-    cp -f "$W/official-local.apk" "$official"
   else
-    die "couldn't download the official APK from github.com/$UPSTREAM"
+    die "couldn't download the official $APK_RELEASE APK from github.com/$UPSTREAM; run the tool again"
   fi
 fi
 

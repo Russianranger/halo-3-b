@@ -29,13 +29,14 @@ of `bash`. `JOBS=2` in the same place lowers the number of parallel compiles if 
    `debian-build.sh` inside it.
 3. `debian-build.sh` installs the build tools (Debian packages, LLVM 22 from apt.llvm.org, the Android NDK r28c
    headers and libraries, and Odin), converts `default.xex` to `default.pe`, and builds `libhalo3.so`. It then puts
-   that library into the newest official APK from the upstream releases and signs the result with a key of your own.
+   that library into the official APK of the upstream release this code matches (`APK_RELEASE` in
+   `debian-build.sh`, now v0.11.2) and signs the result with a key of your own.
 4. The APK is saved as `Download/Halo3-botfix-arm64.apk`. `default.pe` and the signing key are saved in
    `Download/halo3-build`.
 
-The NDK only publishes x86_64 compilers, so the build uses its headers and libraries with Debian's ARM64 LLVM. The
-Java part, resources and bundled data of the official APK are reused as they are, since they don't change between the
-upstream release and this code.
+The NDK only publishes x86_64 compilers, so the build uses its headers and libraries with Debian's ARM64 LLVM, set to
+link with compiler-rt, libunwind and lld the way the NDK's own clang does. The Java part, resources and bundled data
+of the official APK are reused as they are, since they match this code.
 
 ## Installing the result
 

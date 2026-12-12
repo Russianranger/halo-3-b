@@ -95,9 +95,6 @@ else
   echo "Already have default.xex"
 fi
 
-# Fallback if GitHub can't be reached later: an official APK you downloaded yourself.
-local_apk=$(ls -t "$SHARED"/Download/Halo3-Android-arm64*.apk 2>/dev/null | head -n 1 || true)
-if [ -n "$local_apk" ]; then cp -f "$local_apk" "$W/official-local.apk"; fi
 # Keep signing with the same key after a Termux reinstall, so rebuilds install as updates.
 if [ ! -s "$W/keys/halo3-local.p12" ] && [ -s "$EXPORT/signing-key/halo3-local.p12" ]; then
   mkdir -p "$W/keys"
