@@ -261,7 +261,9 @@ if [ ! -s "$keystore" ]; then
 fi
 v4=()
 if apksigner sign --help 2>&1 | grep -q -- '--v4-signing-enabled'; then v4=(--v4-signing-enabled false); fi
-apksigner sign --ks "$keystore" --ks-key-alias halo3 --ks-pass "file:$password" --key-pass "file:$password" \
+# apksigner reads successive lines when two passwords name the same file, so both come from the environment.
+HALO3_KEYSTORE_PASS=$(head -n 1 "$password") apksigner sign --ks "$keystore" --ks-key-alias halo3 \
+  --ks-pass env:HALO3_KEYSTORE_PASS --key-pass env:HALO3_KEYSTORE_PASS \
   "${v4[@]}" --out "$stage/signed.apk" "$stage/unsigned.apk"
 apksigner verify --verbose "$stage/signed.apk"
 python3 "$tools_py" check-align "$stage/signed.apk"
