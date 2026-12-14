@@ -364,6 +364,17 @@ if(HALO3_PORT_TARGET MATCHES "^(android|macos)$")
       high_hz_interpolation invite_lobby mp_bots start_menu_pc_settings ui_mouse)
     target_sources(halo3_sdk PRIVATE "${HALO3_PORT}/app/features/${extra}.cpp")
   endforeach()
+  # The commit the game is built from, which the Service Record shows (custom_service_record.cpp), refreshed at every
+  # build; the header only changes with the commit.
+  set(halo3_stamp_dir "${CMAKE_BINARY_DIR}/generated")
+  add_custom_target(halo3_build_stamp
+    COMMAND "${CMAKE_COMMAND}" "-DREPO=${HALO3_REPO}" "-DOUT=${halo3_stamp_dir}/halo3_build_stamp.h"
+      -P "${HALO3_PORT}/build/build_stamp.cmake"
+    BYPRODUCTS "${halo3_stamp_dir}/halo3_build_stamp.h"
+    VERBATIM)
+  add_dependencies(halo3_sdk halo3_build_stamp)
+  set_property(SOURCE "${HALO3_PORT}/app/features/custom_service_record.cpp" APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${halo3_stamp_dir}")
   target_sources(halo3_sdk PRIVATE "${HALO3_PORT}/app/android_title.cpp")
   target_compile_definitions(halo3_sdk PRIVATE HALO3_NO_AUTO_HOPPER=1)
   target_compile_options(halo3_sdk PRIVATE -iquote "${HALO3_PORT}/sdk")

@@ -187,6 +187,10 @@ fi
 ls -l "$W/default.pe"
 
 step "Building libhalo3.so (the long part: expect a few hours)"
+# The commit built (the app's version stays the official release's: only the game library changes). The game shows
+# it too: the Service Record's sign-in toast and Guide page.
+echo "Source: $(git -c safe.directory='*' -C "$SRC" log -1 --format='%h %s (%cd)' --date=short 2>/dev/null ||
+  echo 'unknown commit')"
 mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
 cpus=$(nproc)
 jobs=$(( mem_kb / (2500 * 1024) ))  # about 2.5 GB of RAM per compiler

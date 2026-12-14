@@ -548,8 +548,27 @@ static struct {
     port_input_gamepad last;
     port_dword packet_number;
     int guide_down; // the Guide button at the last poll
+    int chord;      // Back and Start went down together: neither is the title's until both are let go
     int had_input_source;
 } g_controllers[PORT_INPUT_USER_COUNT];
+
+// Back and Start held together are the Guide button too: a controller's own Guide button is often the system's (on
+// Android its home button goes to the launcher). From the poll both are down until the poll both are up, neither
+// reaches the title (nor the guide: it sees the Guide button).
+static void guide_chord(port_dword user_index, port_input_gamepad *gamepad)
+{
+    const unsigned short pair = (unsigned short)(PORT_XINPUT_BACK | PORT_XINPUT_START);
+    const unsigned short down = (unsigned short)(gamepad->buttons & pair);
+    if (down == pair)
+        g_controllers[user_index].chord = 1;
+    if (!g_controllers[user_index].chord)
+        return;
+    if (down == pair)
+        gamepad->buttons |= PORT_XINPUT_GUIDE;
+    else if (down == 0)
+        g_controllers[user_index].chord = 0;
+    gamepad->buttons &= (unsigned short)~pair;
+}
 static int g_keyboard_present;            // the keyboard was present at the last poll of controller 0
 static port_dword g_last_used_controller; // the controller whose buttons changed last (the guide's)
 
@@ -663,6 +682,7 @@ port_dword XamInputGetState(port_dword user_index, port_dword flags, void *state
     port_input_gamepad gamepad;
     if (!controller_attached(user_index, controller_state(user_index, &gamepad))) {
         g_controllers[user_index].guide_down = 0;
+        g_controllers[user_index].chord = 0;
         __atomic_store_n(&g_held[user_index], 0, __ATOMIC_RELEASE);
         guide_controller_lost(user_index);
         return PORT_ERROR_DEVICE_NOT_CONNECTED;
@@ -674,6 +694,7 @@ port_dword XamInputGetState(port_dword user_index, port_dword flags, void *state
     const unsigned long held = held_controls(&gamepad);
     __atomic_store_n(&g_held[user_index], held, __ATOMIC_RELEASE);
     // the Guide button: the system's
+    guide_chord(user_index, &gamepad);
     const int guide_down = (gamepad.buttons & PORT_XINPUT_GUIDE) != 0;
     const int guide_pressed = guide_down && !g_controllers[user_index].guide_down;
     g_controllers[user_index].guide_down = guide_down;

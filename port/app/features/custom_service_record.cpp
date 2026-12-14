@@ -44,7 +44,6 @@
 #include "game/game_results_statistics_types.h"
 #include "game/game_results_storage_types.h"
 #include "game/game_results_team_data_types.h"
-#include "game/game_simulation_inline.h"
 #include "game/multiplayer_game_hopper.h"
 #include "game/player_configuration.h"
 #include "interface/experience_grade_types.h"
@@ -65,6 +64,13 @@
 #include "xam/guide_ingame.h"
 #include "xam/xam_profile.h"
 #include "../../sdk/bots/session.h"
+
+#if __has_include("halo3_build_stamp.h")
+#include "halo3_build_stamp.h" // HALO3_BUILD_COMMIT: CMakeLists.txt's halo3_build_stamp, at every build
+#endif
+#ifndef HALO3_BUILD_COMMIT
+#define HALO3_BUILD_COMMIT ""
+#endif
 
 #include "custom_service_record_core.h"
 #define CSR_PAGES_FORMAT csnzprintf
@@ -135,6 +141,8 @@ enum e_slot_state {
 struct s_slot {
     unsigned int serial; // port_profile_user_serial of the sign-in loaded, 0 none
     int state;           // e_slot_state
+    bool announce;       // a toast shows the record is kept (once a sign-in, once the rank names are read)
+    DWORD loaded_tick;
     unsigned long long xuid;
     csr::s_career career;
     csr::s_rank_info overall;
@@ -414,6 +422,8 @@ bool profiles_refresh()
                 fresh.xuid = port_profile_user_xuid(user);
                 load(fresh);
                 derive(fresh);
+                fresh.announce = true;
+                fresh.loaded_tick = GetTickCount();
             }
         }
         s_locked locked;
@@ -514,7 +524,8 @@ int bot_skill_of(const s_game_results_player_data &player)
 bool eligible_results(const c_game_results *results, int *mode)
 {
     game_globals_storage *globals = tls_game_globals();
-    if (!globals || !globals->map_active || globals->initializing || !game_is_multiplayer() || game_is_playback() ||
+    // (options.game_playback: a film; the decompiled game_is_playback() is the distributed client's check instead)
+    if (!globals || !globals->map_active || globals->initializing || !game_is_multiplayer() ||
         globals->options.game_playback != 0 || !results->initialized)
         return false;
     const int engine = (int)results->game_variant.get_game_engine_index();
@@ -552,13 +563,31 @@ struct s_counted {
     csr::s_record_outcome outcome;
 };
 
+enum e_count_result {
+    k_count_counted,      // for at least one profile
+    k_count_nobody,       // no profile that keeps a record is signed in
+    k_count_not_matched,  // profiles are signed in, but none is a player of the game
+    k_count_no_opponents, // nobody to compare with
+};
+
+// A toast saying why a game that ended was not counted.
+void toast_not_counted(const char *why)
+{
+    char line[160];
+    csnzprintf(line, sizeof(line), "a game was not counted: %s", why);
+    log_line(line);
+    guide_toast_post(GUIDE_TOAST_RECORD, port_l10n_text("Service Record"), port_l10n_text("Game not counted"), "",
+                     port_l10n_text(why));
+}
+
 // The game's thread: counts a game for every local profile in it. `quit`: left before its results were final.
-void count_game(const s_game_results_player_data *players, const s_game_results_teams *teams,
-                const s_game_results_player_statistics *statistics, const unsigned short *map_name, int mode,
-                bool team_game, bool quit, int seconds)
+e_count_result count_game(const s_game_results_player_data *players, const s_game_results_teams *teams,
+                          const s_game_results_player_statistics *statistics, const unsigned short *map_name, int mode,
+                          bool team_game, bool quit, int seconds)
 {
     static s_counted counted[k_users];
     unsigned int count = 0;
+    bool signed_in = false;
     const unsigned int now = (unsigned int)_time64(0);
     char map[csr::k_label];
     csr::utf16_to_utf8(map_name, 32, map, sizeof(map));
@@ -566,6 +595,7 @@ void count_game(const s_game_results_player_data *players, const s_game_results_
     for (unsigned int user = 0; user < k_users; user++) {
         if (!slot_keeps_games(g_slots[user]))
             continue;
+        signed_in = true;
         int self = -1;
         for (int i = 0; i < 16 && self < 0; i++)
             if (players[i].player_exists && !players[i].configuration.client.bot &&
@@ -606,13 +636,27 @@ void count_game(const s_game_results_player_data *players, const s_game_results_
         memcpy(game.map, map, sizeof(game.map));
         count++;
     }
-    if (count == 0)
-        return;
+    if (count == 0) {
+        if (signed_in) {
+            // what would match: the profiles' XUIDs against the players' (the log only)
+            char line[256];
+            csnzprintf(line, sizeof(line), "no profile matched: user 0 xuid %08x%08x, players:",
+                       (unsigned int)(g_slots[0].xuid >> 32), (unsigned int)g_slots[0].xuid);
+            for (int i = 0; i < 16; i++)
+                if (players[i].player_exists && !players[i].configuration.client.bot)
+                    csnzprintf(line + strlen(line), sizeof(line) - strlen(line), " %08x%08x",
+                               (unsigned int)(players[i].configuration.client.xuid >> 32),
+                               (unsigned int)players[i].configuration.client.xuid);
+            log_line(line);
+        }
+        return signed_in ? k_count_not_matched : k_count_nobody;
+    }
+    bool any = false;
     {
         s_locked locked;
         for (unsigned int i = 0; i < count; i++) {
             s_slot &slot = g_slots[counted[i].user];
-            csr::record(slot.career, counted[i].game, game_ranks, &counted[i].outcome);
+            any = csr::record(slot.career, counted[i].game, game_ranks, &counted[i].outcome) || any;
             derive(slot);
         }
     }
@@ -664,6 +708,7 @@ void count_game(const s_game_results_player_data *players, const s_game_results_
         log_line(line);
     }
     guide_record_changed();
+    return any ? k_count_counted : k_count_no_opponents;
 }
 
 // The game's thread: the results are final.
@@ -673,12 +718,24 @@ void game_finished(const c_game_results *results, DWORD now)
     if (results->summary_valid && results->finish_valid && results->finish_value > results->end_reason)
         seconds = (int)(results->finish_value - results->end_reason);
     if (seconds < k_minimum_game_seconds) {
-        log_line("a game shorter than a minute is not counted");
+        toast_not_counted("The game lasted under a minute.");
         return;
     }
     capture_bot_skills(results);
-    count_game(results->players, &results->teams, results->statistics.player, results->map_name, g_game.mode,
-               results->teams_enabled, false, seconds);
+    switch (count_game(results->players, &results->teams, results->statistics.player, results->map_name, g_game.mode,
+                       results->teams_enabled, false, seconds)) {
+    case k_count_nobody:
+        toast_not_counted("No profile was signed in: sign in to keep a record.");
+        break;
+    case k_count_not_matched:
+        toast_not_counted("The signed-in profile was not found among the players.");
+        break;
+    case k_count_no_opponents:
+        toast_not_counted("There was nobody to play against.");
+        break;
+    default:
+        break;
+    }
 }
 
 // The game's thread: the game went away before its results were final.
@@ -694,6 +751,33 @@ void game_left(DWORD now)
     }
     count_game(g_game.players, &g_game.teams, g_game.statistics, g_game.map, g_game.mode, g_game.team_game, true,
                (int)((now - g_game.first_tick) / 1000));
+}
+
+// The game's thread: once a sign-in, once the rank names are read (or after a while without them), a toast with the
+// profile's rank: the record is kept, and this is how to see it.
+void announce_update(DWORD now)
+{
+    for (unsigned int user = 0; user < k_users; user++) {
+        s_slot &slot = g_slots[user];
+        if (!slot.announce || !slot_keeps_games(slot))
+            continue;
+        if (!g_names.ranks_ready && now - slot.loaded_tick < 10000)
+            continue;
+        char title[GUIDE_LABEL], text[GUIDE_LABEL * 2], detail[GUIDE_LABEL], hint[GUIDE_LABEL];
+        {
+            s_locked locked;
+            slot.announce = false;
+            const csr::s_mode all = csr::totals(slot.career);
+            csstrnzcpy(title, port_l10n_text("Service Record"), sizeof(title));
+            rank_name(slot.overall.rank, slot.overall.grade, text, sizeof(text));
+            csnzprintf(detail, sizeof(detail), all.games == 1 ? "%u game" : "%u games", all.games);
+        }
+        if (HALO3_BUILD_COMMIT[0] != 0)
+            csnzprintf(hint, sizeof(hint), "Open: Guide or Back + Start  |  %s", HALO3_BUILD_COMMIT);
+        else
+            csstrnzcpy(hint, "Open: Guide or Back + Start", sizeof(hint));
+        guide_toast_post(GUIDE_TOAST_RECORD, title, text, detail, hint);
+    }
 }
 
 void games_update(DWORD now)
@@ -741,6 +825,7 @@ extern "C" void custom_service_record_update(void)
     const DWORD now = GetTickCount();
     names_refresh(now);
     bool changed = profiles_refresh();
+    announce_update(now);
     games_update(now);
     if (g_derive_tick == 0 || now - g_derive_tick >= k_derive_milliseconds) {
         g_derive_tick = now != 0 ? now : 1;
@@ -785,6 +870,11 @@ extern "C" PORT_MS_ABI int port_guide_service_record(unsigned int user_index, in
     const csr_pages::s_record record = { &slot.career, &slot.overall, slot.modes };
     if (!csr_pages::build_page(record, k_names, page_id, out))
         return 0;
+    if (page_id == GUIDE_RECORD_OVERVIEW && HALO3_BUILD_COMMIT[0] != 0) {
+        char build[40];
+        csnzprintf(build, sizeof(build), "Build %s", HALO3_BUILD_COMMIT);
+        page.line(build);
+    }
     if (slot.state == k_slot_unavailable)
         page.line(port_l10n_text("The saved record could not be read: this session's games are not saved."));
     return 1;
