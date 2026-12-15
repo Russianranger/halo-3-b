@@ -27,8 +27,13 @@ NDK_SHA1=a7b54a5de87fecd125a17d54f73c446199e72a64
 ODIN_TAG=dev-2026-11a
 UPSTREAM=${HALO3_UPSTREAM:-summers-aaron/halo-3}
 # The official release whose Android app (Java code, resources, shader data) matches this checkout. The rebuilt
-# library goes into that release's APK, so change this together with the source.
-APK_RELEASE=${HALO3_APK_RELEASE:-v0.11.2}
+# library goes into that release's APK, so change this together with the source (upstream's public source is at
+# v0.11.3; its later tags point at the same commit).
+APK_RELEASE=${HALO3_APK_RELEASE:-v0.11.3}
+# The release before it, used only when that release turns out to list no Android APK (an older app around the new
+# library: it runs, with the older release's bundled shader data). None when HALO3_APK_RELEASE chose the release.
+APK_FALLBACK=v0.11.2
+[ -z "${HALO3_APK_RELEASE:-}" ] || APK_FALLBACK=
 UPDATE_URL=${HALO3_UPDATE_URL:-https://api.github.com/repos/Russianranger/halo-3-b/releases?per_page=20}
 APK_OUT=$OUT/Halo3-botfix-arm64.apk
 
@@ -217,36 +222,50 @@ fi
 ninja -C "$BUILD" -j "$JOBS" halo3
 [ -s "$BUILD/libhalo3.so" ] || die "the build finished without libhalo3.so"
 
-step "Official $APK_RELEASE APK to rebuild"
-official=$DL/official-${APK_RELEASE//[^A-Za-z0-9._-]/_}.apk
-if [ ! -s "$official" ]; then
-  if listing=$(github "repos/$UPSTREAM/releases/tags/$APK_RELEASE") &&
-      picks=$(printf '%s' "$listing" | python3 "$tools_py" pick-apk); then
-    eval "$picks"
-    echo "Using $APK_NAME from release $APK_TAG of $UPSTREAM"
-    download=$DL/${APK_TAG//[^A-Za-z0-9._-]/_}-$APK_NAME
-    fetch "$APK_URL" "$download"
-    sums=$download.sums
-    rm -f "$sums"
-    if [ -n "$SUMS_URL" ]; then curl -fsSL -o "$sums" "$SUMS_URL" || true
-    elif [ -n "$APK_SUM_URL" ]; then curl -fsSL -o "$sums" "$APK_SUM_URL" || true
-    fi
-    if [ -s "$sums" ]; then
-      expected=$(python3 "$tools_py" expected-sha256 "$sums" "$APK_NAME")
-      actual=$(sha256sum "$download" | cut -d' ' -f1)
-      if [ "$expected" != "$actual" ]; then
-        rm -f "$download"
-        die "the official APK failed its checksum and was deleted; run the tool again"
-      fi
-      echo "Checksum OK"
-    else
-      echo "warning: the release has no checksum for the APK"
-    fi
-    cp -f "$download" "$official"
-  else
-    die "couldn't download the official $APK_RELEASE APK from github.com/$UPSTREAM; run the tool again"
+# official_apk TAG: release TAG's Android APK, downloaded once and checked, at $official. Returns 1 when GitHub can't be
+# reached (try again later), 2 when the release lists no Android APK. (Called in a test, so set -e is off inside: each
+# step that can fail returns by hand.)
+official_apk() {
+  local tag=$1 listing picks download sums expected actual
+  official=$DL/official-${tag//[^A-Za-z0-9._-]/_}.apk
+  [ -s "$official" ] && return 0
+  listing=$(github "repos/$UPSTREAM/releases/tags/$tag") || return 1
+  picks=$(printf '%s' "$listing" | python3 "$tools_py" pick-apk) || return 2
+  eval "$picks"
+  echo "Using $APK_NAME from release $APK_TAG of $UPSTREAM"
+  download=$DL/${APK_TAG//[^A-Za-z0-9._-]/_}-$APK_NAME
+  fetch "$APK_URL" "$download" || return 1
+  sums=$download.sums
+  rm -f "$sums"
+  if [ -n "$SUMS_URL" ]; then curl -fsSL -o "$sums" "$SUMS_URL" || true
+  elif [ -n "$APK_SUM_URL" ]; then curl -fsSL -o "$sums" "$APK_SUM_URL" || true
   fi
+  if [ -s "$sums" ]; then
+    expected=$(python3 "$tools_py" expected-sha256 "$sums" "$APK_NAME") || expected=missing
+    actual=$(sha256sum "$download" | cut -d' ' -f1)
+    if [ "$expected" != "$actual" ]; then
+      rm -f "$download"
+      die "the official APK failed its checksum and was deleted; run the tool again"
+    fi
+    echo "Checksum OK"
+  else
+    echo "warning: the release has no checksum for the APK"
+  fi
+  cp -f "$download" "$official" || return 1
+}
+
+step "Official $APK_RELEASE APK to rebuild"
+status=0
+official_apk "$APK_RELEASE" || status=$?
+if [ "$status" -eq 2 ] && [ -n "$APK_FALLBACK" ]; then
+  # Only a release without an APK falls back: a network failure stops instead, since a build from the older app
+  # would not install over one from the newer (a lower version code).
+  echo "warning: release $APK_RELEASE lists no Android APK; using release $APK_FALLBACK's app"
+  status=0
+  official_apk "$APK_FALLBACK" || status=$?
 fi
+[ "$status" -eq 0 ] ||
+  die "couldn't download the official $APK_RELEASE APK from github.com/$UPSTREAM; run the tool again"
 
 step "Packaging and signing"
 stage=$W/stage
